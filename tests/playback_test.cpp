@@ -7,6 +7,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <array>
+#include <cstdarg>
+#include <cstring>
+#include "fake_youtube_tools.inc"
 
 namespace {
 DWORD rate_hz, frame_size;
@@ -173,8 +177,167 @@ bool detour(const std::vector<std::wstring>& files, bool pause, bool cross_end) 
     }
     return true;
 }
+bool active_source_handoff(const fs::path& root) {
+    fake_youtube::Fixture tools;
+    CHECK(tools.start(root));
+    fake_youtube::H parent, descendant;
+    CHECK(tools.active_tree(parent, descendant));
+    const std::string id = fake_youtube::id;
+    const std::string page = "https://www.youtube.com/watch?v=" + id;
+    int16_t out[4]{};
+    using fm::PcmReadStatus;
+    {
+        fm::YtSource source(id, page, true, 12);
+        CHECK(source.await && source.ok);
+        // Use the real source's wait clock and the same cancellation contract as
+        // the radio worker, without depending on CI scheduling within the grace.
+        source.await_ms = GetTickCount64();
+        auto r = source.read_chunk(out, 2, {});
+        CHECK(r.status == PcmReadStatus::again && r.frames == 0);
+        bool station_changed = true;
+        source.await_ms = GetTickCount64() - fm::kYtHandoffGraceMs;
+        r = source.read_chunk(out, 2, [&] { return station_changed; });
+        CHECK(r.status == PcmReadStatus::cancelled && r.frames == 0 && source.await);
+        CHECK(tools.no_stream() && WaitForSingleObject(parent.h, 0) == WAIT_TIMEOUT);
+    }
+    // Re-select the same station: the old source released its reservation, and
+    // the still-running transfer must be handed off before PCM can arrive.
+    fm::YtSource source(id, page, true, 12);
+    CHECK(source.await && source.ok);
+    source.await_ms = GetTickCount64() - fm::kYtHandoffGraceMs;
+    fm::PcmReadResult r{};
+    CHECK(fake_youtube::until([&] {
+        r = source.read_chunk(out, 2, {});
+        return r.status != PcmReadStatus::again;
+    }));
+    CHECK(r.status == PcmReadStatus::data && r.frames == 2 && out[0] == 1234);
+    CHECK(!source.await && source.is_page);
+    CHECK(WaitForSingleObject(parent.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(descendant.h, 0) == WAIT_OBJECT_0);
+    CHECK(fake_youtube::until([&] { return !tools.no_stream(); }));
+    CHECK(!fs::exists(tools.tools / L"overlap.flag"));
+    return true;
+}
+// Switch from the real worker's first remote-source publication, after the
+// cache claim and before the first read. No scheduling race with the grace.
+std::atomic<fm::RadioEngine*> switch_engine{nullptr};
+std::atomic<bool> switched{false};
+void switch_log(const char* fmt, ...) {
+    if (std::strcmp(fmt, "custom-radio: [%s] %s") != 0) return;
+    va_list args;
+    va_start(args, fmt);
+    const char* station = va_arg(args, const char*);
+    const bool remote = std::strcmp(station, "Offline playlist") == 0;
+    va_end(args);
+    if (!remote) return;
+    auto* engine = switch_engine.load();
+    if (engine && engine->station_index() == 2) {
+        switched = engine->select_station(0);
+    }
+}
+bool station_switch_handoff(const fs::path& root, const std::vector<std::wstring>& files) {
+    fake_youtube::Fixture tools;
+    CHECK(tools.start(root));
+    fake_youtube::H parent, descendant;
+    CHECK(tools.active_tree(parent, descendant));
+    fm::RadioEngine engine;
+    struct Stop {
+        fm::RadioEngine& engine;
+        ~Stop() { switch_engine = nullptr; engine.stop(); }
+    } stop{engine};
+    switched = false;
+    switch_engine = &engine;
+    engine.start(switch_log, {{L"Local",""}, {L"Offline Spotify","",false,1},
+                              {L"Offline playlist","fixture",true}}, files, false, 0, 0);
+    engine.set_tracks(2, {{fake_youtube::id,"Active transfer","",12}});
+    engine.set_clock_running(true);
+    engine.heartbeat();
+    engine.set_playing(true);
+    CHECK(engine.select_station(2));
+    CHECK(fake_youtube::until([&] {
+        engine.heartbeat();
+        return switched.load() && engine.station_index() == 0 &&
+            engine.now_playing().title == "A" && engine.now_playing().pos_s > 0.1;
+    }));
+    CHECK(tools.no_stream());
+    CHECK(WaitForSingleObject(parent.h, 0) == WAIT_TIMEOUT);
+    CHECK(WaitForSingleObject(descendant.h, 0) == WAIT_TIMEOUT);
+    return true;
+}
+bool stream_retirement(const fs::path& root) {
+    fake_youtube::Fixture tools;
+    CHECK(tools.start(root));
+    fake_youtube::H cache, descendant, first, second, third;
+    CHECK(tools.active_tree(cache, descendant));
+    std::ofstream(tools.tools / L"hold-stream.flag").put('x');
+    const std::string id = fake_youtube::id;
+    const std::string page = "https://www.youtube.com/watch?v=" + id;
+    int16_t out[4]{};
+    auto read = [&](fm::YtSource& source) {
+        fm::PcmReadResult r{};
+        return fake_youtube::until([&] {
+            r = source.read_chunk(out, 2, {});
+            return r.status != fm::PcmReadStatus::again;
+        }) && r.status == fm::PcmReadStatus::data && r.frames == 2 && out[0] == 1234;
+    };
+    auto capture = [&](fake_youtube::H& handle, DWORD previous) {
+        DWORD pid = 0;
+        if (!fake_youtube::until([&] {
+            pid = fake_youtube::read_pid(tools.tools / L"stream.pid");
+            return pid && pid != previous;
+        })) return DWORD{0};
+        handle.h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        return handle.h && WaitForSingleObject(handle.h, 0) == WAIT_TIMEOUT ? pid : DWORD{0};
+    };
+    DWORD second_pid = 0;
+    {
+        fm::YtSource source(id, page, true, 12);
+        CHECK(source.await);
+        source.await_ms = GetTickCount64() - fm::kYtHandoffGraceMs;
+        CHECK(read(source));
+        const DWORD first_pid = capture(first, 0);
+        CHECK(first_pid && source.pos == 2);
+        CHECK(source.seek(0) && source.await && source.pos == 0);
+        CHECK(read(source));
+        second_pid = capture(second, first_pid);
+        CHECK(second_pid && WaitForSingleObject(first.h, 0) == WAIT_OBJECT_0);
+        CHECK(!fs::exists(tools.tools / L"overlap.flag"));
+        // Stop without recaching, so revisit exercises stream retirement directly.
+        source.received = false;
+    }
+    fm::YtSource revisit(id, page, true, 12);
+    CHECK(read(revisit));
+    CHECK(capture(third, second_pid));
+    CHECK(WaitForSingleObject(second.h, 0) == WAIT_OBJECT_0);
+    CHECK(!fs::exists(tools.tools / L"overlap.flag"));
+    revisit.received = false;
+    return true;
+}
+bool cached_completion(const fs::path& root) {
+    fake_youtube::Fixture tools;
+    CHECK(tools.start(root));
+    fake_youtube::H parent, descendant;
+    CHECK(tools.active_tree(parent, descendant));
+    const std::string id = fake_youtube::id;
+    fm::YtSource source(id, "https://www.youtube.com/watch?v=" + id, true, 12);
+    CHECK(source.await);
+    std::ofstream(tools.tools / L"finish-cache.flag").put('x');
+    CHECK(fake_youtube::until([&] { return !fm::yt_cache_active(id); }));
+    CHECK(WaitForSingleObject(parent.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(descendant.h, 0) == WAIT_OBJECT_0);
+    int16_t out[4]{};
+    fm::PcmReadResult r{};
+    CHECK(fake_youtube::until([&] {
+        r = source.read_chunk(out, 2, {});
+        return r.status != fm::PcmReadStatus::again;
+    }));
+    CHECK(r.status == fm::PcmReadStatus::data && r.frames == 2 && out[0] == 1234);
+    CHECK(!source.is_page && tools.no_stream());
+    return true;
+}
 }
 int wmain(int argc, wchar_t** argv) {
+    if (const int code = fake_youtube::dispatch(argc, argv); code >= 0) return code;
     if (argc != 2 || !fs::create_directories(argv[1])) {
         std::cerr << "Supply a fresh fixture directory.\n"; return 2;
     }
@@ -200,5 +363,9 @@ int wmain(int argc, wchar_t** argv) {
     run("current versus unrelated remote playlist refresh", remote_refresh(files));
     run("clock Off, Spotify detour holds position and order", clock_off(files, true));
     run("clock Off, library detour holds position and order", clock_off(files, false));
+    run("active YouTube source cancellation and handoff", active_source_handoff(root / L"active-youtube"));
+    run("station switch while cache source awaits transfer", station_switch_handoff(root / L"switch-youtube", files));
+    run("page backward seek and stop/revisit retire previous downloader", stream_retirement(root / L"retire-youtube"));
+    run("active cache completes into local playback", cached_completion(root / L"complete-youtube"));
     return failures ? 1 : 0;
 }

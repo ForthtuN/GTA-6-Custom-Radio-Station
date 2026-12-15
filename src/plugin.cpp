@@ -2909,6 +2909,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     if (g_host.get() != host) return;
     if (g_tick_registered) g_host.unregister_tick(g_tick);
     g_tick_registered = false;
+    fm::yt_begin_stop(); // close the launch gate before stopping playback
     native_panel.close();
     volume_saves.flush(GetTickCount64(),true);
     fm::pause_row::shutdown();
@@ -2918,6 +2919,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
         g_muted_veh = {};
     }
     fm::overlay_stop();
+    if (g_engine_started) g_engine.stop();
     fm::yt_stop();
     fm::plex_stop();
     fm::custom_logo_stop();
@@ -2931,7 +2933,6 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     }
     if (g_watch_quit) { CloseHandle(g_watch_quit); g_watch_quit = nullptr; }
     fm::level_stop();
-    if (g_engine_started) g_engine.stop();
     fm::spotify_stop(); // also releases capture before returning
     g_engine_started = false;
     stop_logging();

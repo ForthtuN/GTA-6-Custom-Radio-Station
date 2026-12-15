@@ -34,6 +34,8 @@ struct YtConfig {
 // on_list(index, tracks) for each (an empty list = the link failed; see radio.log).
 void yt_start(LogFn log, const YtConfig& cfg, std::vector<std::string> urls,
               std::function<void(int, std::vector<YtTrack>)> on_list);
+// Close the launch gate and wake workers before joining the radio engine.
+void yt_begin_stop();
 void yt_stop();
 bool yt_started();
 // Reads one more link after the ones above (e.g. added in game); done(tracks, name) runs on the
@@ -53,10 +55,17 @@ void yt_prefetch(const std::vector<std::string>& ids, bool priority = false);
 // True while the song is being downloaded to the cache, or waits its turn to be.
 bool yt_downloading(const std::string& id);
 // One foreground player: remove queued copies and reserve this ID against new cache downloads.
-// Returns true only if a cache download of this exact ID is already active.
+// Returns true if an active cache transfer or retiring stream of this ID must finish first.
 bool yt_claim_playback(const std::string& id);
 bool yt_cache_active(const std::string& id, bool cancel = false);
 void yt_release_playback(const std::string& id, bool cache_after);
+// After a short grace, request cancellation of the active cache transfer. Never allow
+// a stream until the cache worker has confirmed the whole previous job exited.
+inline constexpr unsigned long long kYtHandoffGraceMs = 750;
+inline constexpr unsigned long long kYtHandoffDeadlineMs = 3000;
+enum class YtHandoff { waiting, cached, stream, cancelled, failed };
+YtHandoff yt_playback_handoff(const std::string& id, unsigned long long elapsed_ms,
+                              const std::function<bool()>& cancelled, std::wstring& path);
 
 enum class PcmReadStatus { data, again, eof, failed, cancelled };
 struct PcmReadResult {
@@ -84,6 +93,7 @@ private:
     void* job_ = nullptr;    // yt-dlp and ffmpeg (and their children): ended together
     void* proc_ = nullptr;   // ffmpeg
     void* download_ = nullptr; // yt-dlp exit status, for streamed songs
+    std::string page_id_;      // retains the download reservation until job exit is confirmed
     void* pipe_ = nullptr;
     unsigned long long empty_since_ = 0;
     unsigned long long last_read_ms_ = 0;

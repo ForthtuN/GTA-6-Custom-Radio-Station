@@ -10,6 +10,7 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include "fake_youtube_tools.inc"
 
 namespace fm {
 struct PcmProcessTestAccess {
@@ -170,9 +171,63 @@ bool cache_lookup() {
     CHECK(!fm::yt_downloading("GoodVideo01") && !fm::yt_tools_ready());
     return true;
 }
+bool active_handoff() {
+    namespace fs = std::filesystem;
+    wchar_t temp[MAX_PATH]{}, unique[MAX_PATH]{};
+    const DWORD len = GetTempPathW(MAX_PATH, temp);
+    CHECK(len > 0 && len < MAX_PATH);
+    CHECK(GetTempFileNameW(temp, L"crh", 0, unique));
+    CHECK(DeleteFileW(unique));
+    fake_youtube::Fixture fixture;
+    CHECK(fixture.start(unique));
+    fake_youtube::H parent, descendant;
+    CHECK(fixture.active_tree(parent, descendant));
+    const std::string id = fake_youtube::id;
+    CHECK(fm::yt_claim_playback(id));
+    CHECK(fm::yt_cache_active(id));
+    std::wstring path;
+    using fm::YtHandoff;
+    CHECK(fm::yt_playback_handoff(id, 0, {}, path) == YtHandoff::waiting);
+    CHECK(fm::yt_playback_handoff(id, fm::kYtHandoffGraceMs - 1, {}, path) == YtHandoff::waiting);
+    // Cancellation before the grace expires must not launch or cancel the old cache transfer.
+    CHECK(fm::yt_playback_handoff(id, 0, [] { return true; }, path) == YtHandoff::cancelled);
+    CHECK(WaitForSingleObject(parent.h, 0) == WAIT_TIMEOUT && fixture.no_stream());
+    fm::yt_release_playback(id, false);
+    CHECK(fm::yt_claim_playback(id));
+    const auto start = GetTickCount64();
+    // At the hard deadline the still-active transfer must fail closed, not stream.
+    CHECK(fm::yt_playback_handoff(id, fm::kYtHandoffDeadlineMs, {}, path) == YtHandoff::failed);
+    YtHandoff state = YtHandoff::waiting;
+    CHECK(fake_youtube::until([&] {
+        state = fm::yt_playback_handoff(id, fm::kYtHandoffGraceMs, {}, path);
+        return state != YtHandoff::waiting;
+    }));
+    CHECK(state == YtHandoff::stream);
+    CHECK(GetTickCount64() - start < fake_youtube::wait_ms);
+    CHECK(WaitForSingleObject(parent.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(descendant.h, 0) == WAIT_OBJECT_0);
+    CHECK(!fm::yt_cache_active(id));
+    fm::yt_prefetch({id, id}, true);
+    CHECK(!fm::yt_downloading(id)); // reserved by foreground; no queued duplicate
+    fm::PcmProcess playback;
+    CHECK(playback.start("https://www.youtube.com/watch?v=" + id, 0, true));
+    int16_t out[4]{};
+    fm::PcmReadResult r{};
+    CHECK(fake_youtube::until([&] {
+        r = playback.read(out, 2, {});
+        return r.status != fm::PcmReadStatus::again;
+    }));
+    CHECK(r.status == fm::PcmReadStatus::data && r.frames == 2 && out[0] == 1234);
+    CHECK(fake_youtube::until([&] { return !fixture.no_stream(); }));
+    CHECK(!fs::exists(fixture.tools / L"overlap.flag"));
+    playback.stop();
+    fm::yt_release_playback(id, false);
+    return true;
+}
 }
 
 int wmain(int argc, wchar_t** argv) {
+    if (const int code = fake_youtube::dispatch(argc, argv); code >= 0) return code;
     if (argc == 6 && std::wstring(argv[1]) == L"--writer")
         return writer(parse_handle(argv[2]), parse_handle(argv[3]), parse_handle(argv[4]),
                       std::wstring(argv[5]) == L"1");
@@ -189,8 +244,10 @@ int wmain(int argc, wchar_t** argv) {
     const bool good = scenario(false);
     const bool truncated = scenario(true);
     const bool cache = cache_lookup();
+    const bool handoff = active_handoff();
     std::cout << "PCM split/starvation/cancellation/EOF: " << (good ? "PASS" : "FAIL") << '\n';
     std::cout << "PCM incomplete tail: " << (truncated ? "PASS" : "FAIL") << '\n';
     std::cout << "YouTube cache lookup: " << (cache ? "PASS" : "FAIL") << '\n';
-    return good && truncated && cache ? 0 : 1;
+    std::cout << "Active cache process-tree handoff: " << (handoff ? "PASS" : "FAIL") << '\n';
+    return good && truncated && cache && handoff ? 0 : 1;
 }

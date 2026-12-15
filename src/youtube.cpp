@@ -39,6 +39,7 @@ std::deque<std::string> g_queue;              // songs waiting to be cached
 std::string g_downloading;                    // the song being cached right now
 std::string g_playback;                       // reserved by the single foreground player
 std::atomic<bool> g_cancel_download{false};  // only set for the active ID under g_mu
+std::multimap<std::string,HANDLE> g_retiring_streams; // terminated, but not yet confirmed empty
 // Links added while running (yt_add), read by the setup thread after the ones from youtube.txt.
 struct AddJob {
     std::string url;
@@ -110,6 +111,13 @@ HANDLE start_hidden(const std::wstring& cmd, HANDLE in, HANDLE out, HANDLE err, 
     si.lpAttributeList = attrs;
     PROCESS_INFORMATION pi{};
     std::wstring c = cmd;
+    // Serialize the actual process launch with shutdown, not just the caller's
+    // preliminary check. No decoder or downloader starts after the gate closes.
+    std::lock_guard<std::mutex> launch(g_mu);
+    if (g_quit) {
+        DeleteProcThreadAttributeList(attrs);
+        return nullptr;
+    }
     const BOOL ok = CreateProcessW(nullptr, c.data(), nullptr, nullptr, n ? TRUE : FALSE,
                                    CREATE_NO_WINDOW | priority | CREATE_SUSPENDED |
                                        EXTENDED_STARTUPINFO_PRESENT,
@@ -144,6 +152,61 @@ bool spawn(const std::wstring& cmd, HANDLE& proc, HANDLE& out_read, HANDLE job =
     return true;
 }
 
+bool job_empty(HANDLE job)
+{
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
+    return QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof info, nullptr) &&
+           info.ActiveProcesses == 0;
+}
+
+// g_mu held. Reap only jobs whose complete process tree has exited.
+bool retiring_stream_active(const std::string& id)
+{
+    bool active = false;
+    for (auto it = g_retiring_streams.begin(); it != g_retiring_streams.end();) {
+        if (job_empty(it->second)) {
+            CloseHandle(it->second);
+            it = g_retiring_streams.erase(it);
+        } else {
+            active |= it->first == id;
+            ++it;
+        }
+    }
+    return active;
+}
+
+// Never block playback/station switching on a Windows process teardown. Keep the
+// job handle and ID reserved instead, so neither the cache nor streaming can overlap.
+void retire_stream_job(HANDLE job, const std::string& id)
+{
+    TerminateJobObject(job, 0);
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_quit || job_empty(job)) {
+        CloseHandle(job);
+    } else {
+        retiring_stream_active(id);
+        g_retiring_streams.emplace(id, job);
+    }
+}
+
+// Only successful accounting with zero active processes permits handing the ID over.
+// The cache worker owns this job and waits off the audio thread; global shutdown may
+// abandon the confirmation because no new playback will start.
+void finish_cache_job(HANDLE job)
+{
+    TerminateJobObject(job, 1);
+    bool noted = false;
+    const auto t0 = GetTickCount64();
+    while (!g_quit) {
+        if (job_empty(job)) return;
+        if (!noted && GetTickCount64() - t0 >= kYtHandoffDeadlineMs) {
+            L("youtube: cache process exit not confirmed; keeping download reserved");
+            noted = true;
+        }
+        Sleep(10);
+    }
+}
+
 // Runs cmd and returns its stdout (and exit code). Gives up after timeout_ms.
 bool run(const std::wstring& cmd, std::string& out, DWORD timeout_ms, DWORD* code = nullptr,
          const std::atomic<bool>* cancel = nullptr)
@@ -163,7 +226,10 @@ bool run(const std::wstring& cmd, std::string& out, DWORD timeout_ms, DWORD* cod
     }
     HANDLE proc, rd;
     out.clear();
-    if (!spawn(cmd, proc, rd, job.h)) return false;
+    if (!spawn(cmd, proc, rd, job.h)) {
+        if (job.h) finish_cache_job(job.h);
+        return false;
+    }
     const ULONGLONG t0 = GetTickCount64();
     char buf[65536];
     for (;;) {
@@ -190,19 +256,15 @@ bool run(const std::wstring& cmd, std::string& out, DWORD timeout_ms, DWORD* cod
         }
     }
     DWORD c = 1;
-    if (job.h && (g_quit || *cancel)) TerminateJobObject(job.h, 1);
-    WaitForSingleObject(proc, 2000);
-    GetExitCodeProcess(proc, &c);
     if (job.h) {
-        // Even a normally exited parent can leave a child behind. Close the whole
-        // job and give its processes time to finish before publishing the handoff.
-        TerminateJobObject(job.h, 1);
         const auto deadline = GetTickCount64() + 2000;
-        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
-        while (QueryInformationJobObject(job.h, JobObjectBasicAccountingInformation, &info, sizeof info, nullptr) &&
-               info.ActiveProcesses && GetTickCount64() < deadline)
-            Sleep(10);
+        while (!g_quit && !*cancel && GetTickCount64() < deadline &&
+               WaitForSingleObject(proc, 10) == WAIT_TIMEOUT) {}
+    } else {
+        WaitForSingleObject(proc, 2000);
     }
+    GetExitCodeProcess(proc, &c);
+    if (job.h) finish_cache_job(job.h);
     if (code) *code = c;
     CloseHandle(rd);
     CloseHandle(proc);
@@ -486,7 +548,21 @@ void cacher()
         }
         std::wstring have;
         const bool already_cached = yt_cached(id, have);
+        bool old_stream = false;
         if (!already_cached) {
+            // Normally this completes immediately. A pathological old stream must
+            // not block other prefetches or permit another downloader of this ID.
+            const auto deadline = GetTickCount64() + kYtHandoffGraceMs;
+            do {
+                {
+                    std::lock_guard<std::mutex> lk(g_mu);
+                    old_stream = retiring_stream_active(id);
+                }
+                if (!old_stream || g_quit || g_cancel_download || GetTickCount64() >= deadline) break;
+                Sleep(10);
+            } while (true);
+        }
+        if (!already_cached && !old_stream && !g_quit && !g_cancel_download) {
             std::string out;
             DWORD code = 1;
             run(ytdlp_cmd(L"-f bestaudio/best --no-playlist --no-mtime -o " + q(g_cache + L"\\%(id)s.%(ext)s") + L" " +
@@ -615,7 +691,7 @@ void yt_add(const std::string& url, std::function<void(std::vector<YtTrack>, std
     g_add_cv.notify_all();
 }
 
-void yt_stop()
+void yt_begin_stop()
 {
     { std::lock_guard<std::mutex> lk(g_mu); g_quit=true; }
     g_cv.notify_all();
@@ -623,12 +699,19 @@ void yt_stop()
         std::lock_guard<std::mutex> lk(g_add_mu);   // wake the setup thread waiting for added links
     }
     g_add_cv.notify_all();
+}
+
+void yt_stop()
+{
+    yt_begin_stop();
     if (g_setup.joinable()) g_setup.join();
     if (g_cacher.joinable()) g_cacher.join();
     g_ready=false;
     g_started=false;
     std::lock_guard<std::mutex> lk(g_mu);
     g_queue.clear(); g_playback.clear(); g_downloading.clear(); g_cancel_download=false;
+    for (const auto& entry : g_retiring_streams) CloseHandle(entry.second);
+    g_retiring_streams.clear();
     g_prune=g_deferred_prune=false;
 }
 
@@ -674,9 +757,10 @@ bool yt_claim_playback(const std::string& id)
 {
     if (!valid_video_id(id)) return false;
     std::lock_guard<std::mutex> lk(g_mu);
+    if (g_quit) return false;
     g_playback = id;
     g_queue.erase(std::remove(g_queue.begin(), g_queue.end(), id), g_queue.end());
-    return g_downloading == id;
+    return g_downloading == id || retiring_stream_active(id);
 }
 
 bool yt_cache_active(const std::string& id, bool cancel)
@@ -696,9 +780,34 @@ void yt_release_playback(const std::string& id, bool cache_after)
     if (cache_after) enqueue_cache({id}, false);
 }
 
+YtHandoff yt_playback_handoff(const std::string& id, unsigned long long elapsed_ms,
+                              const std::function<bool()>& cancelled, std::wstring& path)
+{
+    if (cancelled && cancelled()) return YtHandoff::cancelled;
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_quit || g_playback != id || (cancelled && cancelled())) return YtHandoff::cancelled;
+    if (g_downloading == id || retiring_stream_active(id)) {
+        if (g_downloading == id && elapsed_ms >= kYtHandoffGraceMs) g_cancel_download = true;
+        // Never start a second downloader even when Windows cannot confirm exit promptly.
+        return elapsed_ms >= kYtHandoffDeadlineMs ? YtHandoff::failed : YtHandoff::waiting;
+    }
+    const bool cached = yt_cached(id, path);
+    if (cancelled && cancelled()) return YtHandoff::cancelled;
+    return cached ? YtHandoff::cached : YtHandoff::stream;
+}
+
 bool PcmProcess::start(const std::string& input, double start_seconds, bool is_page, bool background)
 {
-    // Keep the old decoder alive until a replacement has started (seek can fail).
+    if (g_quit) return false;
+    // Keep a local decoder alive until a replacement starts. A page-to-page
+    // replacement must first stop and retire the old downloader.
+    const std::string page_id = is_page ? single_video_id(input) : std::string();
+    if (is_page) {
+        if (!valid_video_id(page_id) || download_) return false;
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_quit || g_playback != page_id || g_downloading == page_id ||
+            retiring_stream_active(page_id)) return false;
+    }
     // A job ends yt-dlp, ffmpeg and anything they started together when the song stops.
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (!job) return false;
@@ -735,7 +844,7 @@ bool PcmProcess::start(const std::string& input, double start_seconds, bool is_p
         if (!downloader) {
             cleanup();
             CloseHandle(out_rd);
-            if (job) CloseHandle(job);
+            retire_stream_job(job, page_id);
             return false;
         }
         cmd += L" -i pipe:0" + seek; // pipe input cannot seek; decode and discard instead
@@ -747,7 +856,8 @@ bool PcmProcess::start(const std::string& input, double start_seconds, bool is_p
                                    background ? IDLE_PRIORITY_CLASS : BELOW_NORMAL_PRIORITY_CLASS);
     cleanup();
     if (!ff) {
-        if (job) { TerminateJobObject(job, 1); CloseHandle(job); }
+        if (is_page) retire_stream_job(job, page_id);
+        else { TerminateJobObject(job, 1); CloseHandle(job); }
         if (downloader) CloseHandle(downloader);
         CloseHandle(out_rd);
         return false;
@@ -756,6 +866,7 @@ bool PcmProcess::start(const std::string& input, double start_seconds, bool is_p
     job_ = job;
     proc_ = ff;
     download_ = downloader;
+    page_id_ = page_id;
     pipe_ = out_rd;
     empty_since_ = 0;
     last_read_ms_ = 0;
@@ -847,7 +958,12 @@ void PcmProcess::stop()
         proc_ = nullptr;
     }
     if (download_) { CloseHandle((HANDLE)download_); download_ = nullptr; }
-    if (job_) { CloseHandle((HANDLE)job_); job_ = nullptr; }
+    if (job_) {
+        if (!page_id_.empty()) retire_stream_job((HANDLE)job_, page_id_);
+        else CloseHandle((HANDLE)job_);
+        job_ = nullptr;
+    }
+    page_id_.clear();
     if (pipe_) { CloseHandle((HANDLE)pipe_); pipe_ = nullptr; }
     empty_since_ = 0;
     last_read_ms_ = 0;

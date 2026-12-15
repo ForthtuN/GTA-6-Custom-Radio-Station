@@ -282,9 +282,18 @@ struct YtSource : Source {
             cache_failed = true;
         }
         // Still downloading: a jump ahead skips the sound as it arrives (much faster than starting
-        // the download again). A jump back starts it again from there.
+        // the download again). A jump back retires the old stream before starting a replacement.
         if (is_page && f >= pos) {
             skip = f - pos;
+            return true;
+        }
+        if (is_page) {
+            proc.stop();
+            await = true;
+            await_ms = GetTickCount64();
+            skip = 0;
+            received = false;
+            pos = f;
             return true;
         }
         if (!proc.start(input, (double)f / rate, is_page, background)) return false;
@@ -300,19 +309,21 @@ struct YtSource : Source {
         if (!ok) return {0, PcmReadStatus::failed};
         if (await) {
             std::wstring cached;
-            // On timeout request cancellation, but wait for the worker to release the active ID
-            // before starting another yt-dlp. A queued-only ID was already removed by the claim.
-            if (yt_cache_active(id, GetTickCount64() - await_ms >= 30000))
-                return {0, PcmReadStatus::again};
-            if (yt_cached(id, cached)) {
+            const auto handoff = yt_playback_handoff(id, GetTickCount64() - await_ms, cancelled, cached);
+            if (handoff == YtHandoff::waiting) return {0, PcmReadStatus::again};
+            if (handoff == YtHandoff::cancelled) return {0, PcmReadStatus::cancelled};
+            if (handoff == YtHandoff::failed) return {0, PcmReadStatus::failed};
+            if (handoff == YtHandoff::cached && !cache_failed) {
                 input = narrow(cached);
                 is_page = false;
             } else {   // the download stopped (or takes too long): stream it instead
                 input = "https://www.youtube.com/watch?v=" + id;
                 is_page = true;
             }
+            if (cancelled && cancelled()) return {0, PcmReadStatus::cancelled};
             await = false;
             ok = proc.start(input, (double)pos / rate, is_page, background);
+            if (cancelled && cancelled()) { proc.stop(); return {0, PcmReadStatus::cancelled}; }
             if (!ok) ok = recover_stream(pos);
             if (!ok) return {0, PcmReadStatus::failed};
         }
