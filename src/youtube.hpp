@@ -48,10 +48,15 @@ void yt_pin_cache(const std::string& id,bool pin);
 bool yt_tools_ready();
 // A finished cached copy of the song, if there is one.
 bool yt_cached(const std::string& id, std::wstring& path);
-// Queue songs for the disk cache (the current one first). Ignored when caching is off.
-void yt_prefetch(const std::vector<std::string>& ids);
+// Queue songs for the disk cache. Foreground lookahead takes precedence over queued background work.
+void yt_prefetch(const std::vector<std::string>& ids, bool priority = false);
 // True while the song is being downloaded to the cache, or waits its turn to be.
 bool yt_downloading(const std::string& id);
+// One foreground player: remove queued copies and reserve this ID against new cache downloads.
+// Returns true only if a cache download of this exact ID is already active.
+bool yt_claim_playback(const std::string& id);
+bool yt_cache_active(const std::string& id, bool cancel = false);
+void yt_release_playback(const std::string& id, bool cache_after);
 
 enum class PcmReadStatus { data, again, eof, failed, cancelled };
 struct PcmReadResult {

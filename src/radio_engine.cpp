@@ -204,8 +204,8 @@ struct Mp4File : Source {
 };
 
 // A YouTube song: ffmpeg decodes the cached file, or what yt-dlp downloads, to 48 kHz stereo.
-// A song the cache is downloading right now waits for that download instead of starting a second one
-// next to it (two downloads of the same song at once only make both slower).
+// Reuse an active cache transfer; a merely queued song streams immediately. Reserve its ID
+// until playback ends so background prefetch cannot start a second download of it.
 struct YtSource : Source {
     PcmProcess proc;
     std::string id, input;
@@ -227,8 +227,8 @@ struct YtSource : Source {
         yt_pin_cache(id,true); // pin before looking up the file, also across seeks
         if (!background) {
             std::wstring path;
-            if (yt_cached(id,path)) { input=narrow(path); is_page=false; }
-            else if (yt_downloading(id)) await=true;
+            if (yt_claim_playback(id)) await=true;
+            else if (yt_cached(id,path)) { input=narrow(path); is_page=false; }
         }
         if (await) {
             ok = true;
@@ -238,7 +238,11 @@ struct YtSource : Source {
             if (!ok) ok = recover_stream(0);
         }
     }
-    ~YtSource() override { proc.stop(); yt_pin_cache(id,false); }
+    ~YtSource() override {
+        proc.stop();
+        if (!background) yt_release_playback(id, is_page && received);
+        yt_pin_cache(id,false);
+    }
     size_t read(int16_t* o, size_t f) override
     {
         return read_chunk(o, f, {}).frames;
@@ -296,11 +300,13 @@ struct YtSource : Source {
         if (!ok) return {0, PcmReadStatus::failed};
         if (await) {
             std::wstring cached;
+            // On timeout request cancellation, but wait for the worker to release the active ID
+            // before starting another yt-dlp. A queued-only ID was already removed by the claim.
+            if (yt_cache_active(id, GetTickCount64() - await_ms >= 30000))
+                return {0, PcmReadStatus::again};
             if (yt_cached(id, cached)) {
                 input = narrow(cached);
                 is_page = false;
-            } else if (yt_downloading(id) && GetTickCount64() - await_ms < 30000) {
-                return {0, PcmReadStatus::again};
             } else {   // the download stopped (or takes too long): stream it instead
                 input = "https://www.youtube.com/watch?v=" + id;
                 is_page = true;
@@ -1320,19 +1326,15 @@ void RadioEngine::worker()
                     const auto& t = (*tracks)[order[order_pos]];
                     const auto next_id = order_pos + 1 < order.size() ? (*tracks)[order[order_pos + 1]].id : std::string();
                     ++order_pos;
-                    {
-                        // Downloaded or downloading: get the next one ready. Not yet: it streams now, so
-                        // download the next one first and this one after (for its loudness, and next time),
-                        // instead of a second download of it right next to its stream.
-                        std::wstring have;
-                        if (yt_cached(t.id, have) || yt_downloading(t.id)) yt_prefetch({t.id, next_id});
-                        else yt_prefetch({next_id, t.id});
-                    }
                     if (plex_track(t.id)) {
+                        yt_prefetch({t.id, next_id}, true);
                         src = open_plex(t, [&] { return !quit_ && station_gen_.load() == gen && station_.load() == st; });
                         if (!src && (quit_ || station_gen_.load() != gen || station_.load() != st)) break;   // you moved on
                     } else {
                         src = open_youtube(t);
+                        // The current song has claimed its ID. Prioritize the next one, then
+                        // cache the current stream after playback has released it.
+                        yt_prefetch({next_id}, true);
                     }
                     if (!src) { log_("custom-radio: skipped %s (couldn't play it)", t.title.c_str()); continue; }
                     np_len_ = src->length();

@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <iterator>
 #include <string>
@@ -114,6 +116,60 @@ bool scenario(bool truncated) {
     CHECK(result.frames == 0 && result.status == PcmReadStatus::failed);
     return true;
 }
+
+bool cache_lookup() {
+    namespace fs = std::filesystem;
+    wchar_t temp[MAX_PATH]{}, unique[MAX_PATH]{};
+    const DWORD len = GetTempPathW(MAX_PATH, temp);
+    CHECK(len > 0 && len < MAX_PATH);
+    CHECK(GetTempFileNameW(temp, L"crp", 0, unique));
+    CHECK(DeleteFileW(unique));
+    struct Scratch {
+        fs::path root;
+        bool started = false;
+        ~Scratch() {
+            if (started) fm::yt_stop();
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+    } scratch{unique};
+    const auto cache = scratch.root / L"cache";
+    CHECK(fs::create_directories(cache));
+    auto put = [&](const wchar_t* name) {
+        std::ofstream file(cache / name, std::ios::binary);
+        file.put('x');
+        return static_cast<bool>(file);
+    };
+    CHECK(put(L"GoodVideo01.M4A"));
+    CHECK(put(L"CaseVideo01.webm"));
+    CHECK(put(L"PartVideo01.m4a.part"));
+    CHECK(put(L"PartVideo01.fragment.m4a"));
+    CHECK(put(L"JunkVideo01.txt"));
+    CHECK(put(L"JunkVideo01.jpg"));
+    CHECK(fs::create_directory(cache / L"DirVideo001.m4a"));
+    { std::ofstream empty(cache / L"EmptyVid001.m4a", std::ios::binary); CHECK(empty.good()); }
+
+    // Cache init alone must never start network work (tools are not ready).
+    fm::yt_cache_init(scratch.root.wstring(), 0);
+    scratch.started = true;
+    CHECK(!fm::yt_tools_ready());
+    std::wstring path;
+    CHECK(fm::yt_cached("GoodVideo01", path) && fs::path(path).filename() == L"GoodVideo01.M4A");
+    CHECK(fm::yt_cached("CaseVideo01", path));
+    CHECK(!fm::yt_cached("caseVideo01", path));
+    CHECK(!fm::yt_cached("GoodVideo0*", path));
+    CHECK(!fm::yt_cached("GoodVideo0?", path));
+    CHECK(!fm::yt_cached("../GoodVideo01", path));
+    CHECK(!fm::yt_cached("PartVideo01", path));
+    CHECK(!fm::yt_cached("JunkVideo01", path));
+    CHECK(!fm::yt_cached("DirVideo001", path));
+    CHECK(!fm::yt_cached("EmptyVid001", path));
+    CHECK(!fm::yt_claim_playback("GoodVideo01")); // no active transfer, cached or not
+    CHECK(!fm::yt_cache_active("GoodVideo01", true));
+    fm::yt_release_playback("GoodVideo01", true);
+    CHECK(!fm::yt_downloading("GoodVideo01") && !fm::yt_tools_ready());
+    return true;
+}
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -132,7 +188,9 @@ int wmain(int argc, wchar_t** argv) {
     if (!watchdog.value) return 2;
     const bool good = scenario(false);
     const bool truncated = scenario(true);
+    const bool cache = cache_lookup();
     std::cout << "PCM split/starvation/cancellation/EOF: " << (good ? "PASS" : "FAIL") << '\n';
     std::cout << "PCM incomplete tail: " << (truncated ? "PASS" : "FAIL") << '\n';
-    return good && truncated ? 0 : 1;
+    std::cout << "YouTube cache lookup: " << (cache ? "PASS" : "FAIL") << '\n';
+    return good && truncated && cache ? 0 : 1;
 }

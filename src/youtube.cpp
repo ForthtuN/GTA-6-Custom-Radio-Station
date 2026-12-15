@@ -37,6 +37,8 @@ bool g_prune=false, g_deferred_prune=false;
 std::map<std::string,int> g_pinned;
 std::deque<std::string> g_queue;              // songs waiting to be cached
 std::string g_downloading;                    // the song being cached right now
+std::string g_playback;                       // reserved by the single foreground player
+std::atomic<bool> g_cancel_download{false};  // only set for the active ID under g_mu
 // Links added while running (yt_add), read by the setup thread after the ones from youtube.txt.
 struct AddJob {
     std::string url;
@@ -126,14 +128,14 @@ HANDLE start_hidden(const std::wstring& cmd, HANDLE in, HANDLE out, HANDLE err, 
 }
 
 // Starts cmd hidden with stdout on a pipe; returns the process and the pipe's read end.
-bool spawn(const std::wstring& cmd, HANDLE& proc, HANDLE& out_read)
+bool spawn(const std::wstring& cmd, HANDLE& proc, HANDLE& out_read, HANDLE job = nullptr)
 {
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE rd = nullptr, wr = nullptr;
     if (!CreatePipe(&rd, &wr, &sa, 1 << 20)) return false;
     SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
     HANDLE nul = open_nul();
-    const HANDLE p = start_hidden(cmd, nullptr, wr, nul);
+    const HANDLE p = start_hidden(cmd, nullptr, wr, nul, job);
     CloseHandle(wr);
     if (nul) CloseHandle(nul);
     if (!p) { CloseHandle(rd); return false; }
@@ -143,14 +145,33 @@ bool spawn(const std::wstring& cmd, HANDLE& proc, HANDLE& out_read)
 }
 
 // Runs cmd and returns its stdout (and exit code). Gives up after timeout_ms.
-bool run(const std::wstring& cmd, std::string& out, DWORD timeout_ms, DWORD* code = nullptr)
+bool run(const std::wstring& cmd, std::string& out, DWORD timeout_ms, DWORD* code = nullptr,
+         const std::atomic<bool>* cancel = nullptr)
 {
+    // Cache cancellation must also end yt-dlp's children before handing off to streaming.
+    struct Job {
+        HANDLE h = nullptr;
+        ~Job() { if (h) CloseHandle(h); }
+    } job;
+    if (cancel) {
+        job.h = CreateJobObjectW(nullptr, nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+        li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!job.h || !SetInformationJobObject(job.h, JobObjectExtendedLimitInformation, &li, sizeof li))
+            return false;
+        if (*cancel) return false;
+    }
     HANDLE proc, rd;
     out.clear();
-    if (!spawn(cmd, proc, rd)) return false;
+    if (!spawn(cmd, proc, rd, job.h)) return false;
     const ULONGLONG t0 = GetTickCount64();
     char buf[65536];
     for (;;) {
+        if (GetTickCount64() - t0 > timeout_ms || g_quit || (cancel && *cancel)) {
+            if (job.h) TerminateJobObject(job.h, 1);
+            else TerminateProcess(proc, 1);
+            break;
+        }
         DWORD avail = 0;
         if (!PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr)) break;   // writer closed
         if (avail) {
@@ -167,11 +188,21 @@ bool run(const std::wstring& cmd, std::string& out, DWORD timeout_ms, DWORD* cod
                 out.append(buf, n);
             break;
         }
-        if (GetTickCount64() - t0 > timeout_ms || g_quit) { TerminateProcess(proc, 1); break; }
     }
     DWORD c = 1;
+    if (job.h && (g_quit || *cancel)) TerminateJobObject(job.h, 1);
     WaitForSingleObject(proc, 2000);
     GetExitCodeProcess(proc, &c);
+    if (job.h) {
+        // Even a normally exited parent can leave a child behind. Close the whole
+        // job and give its processes time to finish before publishing the handoff.
+        TerminateJobObject(job.h, 1);
+        const auto deadline = GetTickCount64() + 2000;
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
+        while (QueryInformationJobObject(job.h, JobObjectBasicAccountingInformation, &info, sizeof info, nullptr) &&
+               info.ActiveProcesses && GetTickCount64() < deadline)
+            Sleep(10);
+    }
     if (code) *code = c;
     CloseHandle(rd);
     CloseHandle(proc);
@@ -345,6 +376,12 @@ YtTrack track_from(const Json& j)
     return t;
 }
 
+bool valid_video_id(const std::string& id)
+{
+    return id.size() == 11 &&
+           id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == std::string::npos;
+}
+
 std::vector<YtTrack> list(const std::string& url, std::string* name = nullptr)
 {
     std::vector<YtTrack> out;
@@ -360,16 +397,50 @@ std::vector<YtTrack> list(const std::string& url, std::string* name = nullptr)
             if (e.kind != Json::Obj) continue;
             YtTrack t = track_from(e);
             // Skip deleted / private videos in playlists.
-            if (t.id.size() == 11 && t.title != "[Deleted video]" && t.title != "[Private video]") out.push_back(std::move(t));
+            if (valid_video_id(t.id) && t.title != "[Deleted video]" && t.title != "[Private video]") out.push_back(std::move(t));
         }
     } else {
         YtTrack t = track_from(root);
-        if (!t.id.empty()) out.push_back(std::move(t));
+        if (valid_video_id(t.id)) out.push_back(std::move(t));
     }
     return out;
 }
 
 // ---- disk cache -----------------------------------------------------------------------------
+// Lookup and pruning must agree on what constitutes a completed YouTube audio file.
+std::string cache_file_id(const WIN32_FIND_DATAW& fd)
+{
+    if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return {};
+    const auto n = narrow(fd.cFileName);
+    if (n.size() < 13 || n[11] != '.' || !valid_video_id(n.substr(0, 11))) return {};
+    auto ext = n.substr(12);
+    for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    if (ext != "webm" && ext != "m4a" && ext != "mp4" && ext != "opus" &&
+        ext != "ogg" && ext != "mp3" && ext != "aac") return {};
+    return n.substr(0, 11);
+}
+
+// g_mu held. First ID in a priority request comes first; existing active/reserved work
+// is never duplicated. Background requests do not displace foreground lookahead.
+void enqueue_cache(const std::vector<std::string>& ids, bool priority)
+{
+    if (!g_ready || !g_cache_mb || g_quit) return;
+    auto add = [&](const std::string& id) {
+        if (!valid_video_id(id) || id == g_downloading || id == g_playback) return;
+        auto it = std::find(g_queue.begin(), g_queue.end(), id);
+        if (priority) {
+            if (it != g_queue.end()) g_queue.erase(it);
+            g_queue.push_front(id);
+            if (g_queue.size() > 4) g_queue.pop_back();
+        } else if (it == g_queue.end() && g_queue.size() < 4) {
+            g_queue.push_back(id);
+        }
+    };
+    if (priority) for (auto it = ids.rbegin(); it != ids.rend(); ++it) add(*it);
+    else for (const auto& id : ids) add(id);
+    g_cv.notify_one();
+}
+
 void prune_cache()
 {
     struct F { std::wstring path; std::string id; unsigned long long size; FILETIME used; };
@@ -379,14 +450,11 @@ void prune_cache()
     HANDLE h = FindFirstFileW((g_cache + L"\\*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
     do {
-        if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) continue;
-        const auto n=narrow(fd.cFileName);
         // Delete only completed YouTube audio, never partial downloads or unrelated user files.
-        if (n.size()<13 || n[11]!='.' || n.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=11) continue;
-        const auto ext=n.substr(12);
-        if (ext!="webm" && ext!="m4a" && ext!="mp4" && ext!="opus" && ext!="ogg" && ext!="mp3" && ext!="aac") continue;
+        const auto id = cache_file_id(fd);
+        if (id.empty()) continue;
         const unsigned long long sz = (unsigned long long)fd.nFileSizeHigh << 32 | fd.nFileSizeLow;
-        files.push_back({g_cache + L"\\" + fd.cFileName, n.substr(0,11), sz, fd.ftLastWriteTime});
+        files.push_back({g_cache + L"\\" + fd.cFileName, id, sz, fd.ftLastWriteTime});
         total += sz;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
@@ -414,16 +482,23 @@ void cacher()
             id = g_queue.front();
             g_queue.pop_front();
             g_downloading = id;
+            g_cancel_download = false;
         }
-        struct Done { ~Done() { std::lock_guard<std::mutex> lk(g_mu); g_downloading.clear(); } } done;
         std::wstring have;
-        if (yt_cached(id, have)) continue;
-        std::string out;
-        DWORD code = 1;
-        run(ytdlp_cmd(L"-f bestaudio/best --no-playlist --no-mtime -o " + q(g_cache + L"\\%(id)s.%(ext)s") + L" " +
-                      q(L"https://www.youtube.com/watch?v=" + widen(id))),
-            out, 600000, &code);
-        if (yt_cached(id, have)) prune_cache();
+        const bool already_cached = yt_cached(id, have);
+        if (!already_cached) {
+            std::string out;
+            DWORD code = 1;
+            run(ytdlp_cmd(L"-f bestaudio/best --no-playlist --no-mtime -o " + q(g_cache + L"\\%(id)s.%(ext)s") + L" " +
+                          q(L"https://www.youtube.com/watch?v=" + widen(id))),
+                out, 600000, &code, &g_cancel_download);
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            g_downloading.clear();
+            g_cancel_download = false;
+        }
+        if (!already_cached && yt_cached(id, have)) prune_cache();
     }
 }
 
@@ -436,9 +511,8 @@ std::string single_video_id(const std::string& url)
         if (const size_t p = url.find(k); p != std::string::npos) { at = p + strlen(k); break; }
     if (at == std::string::npos || at + 11 > url.size()) return {};
     const std::string id = url.substr(at, 11);
-    for (char c : id)
-        if (!isalnum((unsigned char)c) && c != '-' && c != '_') return {};
-    return id;
+    if (at + 11 < url.size() && std::string("&?#/").find(url[at + 11]) == std::string::npos) return {};
+    return valid_video_id(id) ? id : std::string();
 }
 
 void setup(std::vector<std::string> urls, std::function<void(int, std::vector<YtTrack>)> on_list)
@@ -554,7 +628,8 @@ void yt_stop()
     g_ready=false;
     g_started=false;
     std::lock_guard<std::mutex> lk(g_mu);
-    g_queue.clear(); g_prune=g_deferred_prune=false;
+    g_queue.clear(); g_playback.clear(); g_downloading.clear(); g_cancel_download=false;
+    g_prune=g_deferred_prune=false;
 }
 
 bool yt_tools_ready() { return g_ready; }
@@ -562,18 +637,15 @@ bool yt_tools_ready() { return g_ready; }
 bool yt_cached(const std::string& id, std::wstring& path)
 {
     if (plex_track(id)) return plex_cached(id, path);
-    if (id.empty() || g_cache.empty()) return false;
+    if (!valid_video_id(id) || g_cache.empty()) return false;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((g_cache + L"\\" + widen(id) + L".*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return false;
     bool ok = false;
     do {
-        const std::wstring n = fd.cFileName;
-        const size_t dot = n.find_last_of(L'.');
-        const std::wstring ext = dot == std::wstring::npos ? L"" : n.substr(dot);
-        if (ext == L".part" || ext == L".ytdl" || ext == L".temp" || n.find(L".part-") != std::wstring::npos) continue;
+        if (cache_file_id(fd) != id) continue; // YouTube IDs are case-sensitive even on NTFS
         if (fd.nFileSizeLow == 0 && fd.nFileSizeHigh == 0) continue;
-        path = g_cache + L"\\" + n;
+        path = g_cache + L"\\" + fd.cFileName;
         ok = true;
     } while (!ok && FindNextFileW(h, &fd));
     FindClose(h);
@@ -583,24 +655,45 @@ bool yt_cached(const std::string& id, std::wstring& path)
 bool yt_downloading(const std::string& id)
 {
     if (plex_track(id)) return plex_downloading(id);
-    if (id.empty() || !g_ready) return false;
+    if (!valid_video_id(id) || !g_ready) return false;
     std::lock_guard<std::mutex> lk(g_mu);
     return g_downloading == id || std::find(g_queue.begin(), g_queue.end(), id) != g_queue.end();
 }
 
-void yt_prefetch(const std::vector<std::string>& ids)
+void yt_prefetch(const std::vector<std::string>& ids, bool priority)
 {
     std::vector<std::string> plex;
     for (const auto& id : ids)
         if (plex_track(id)) plex.push_back(id);
     if (!plex.empty()) { plex_prefetch(plex); if (plex.size() == ids.size()) return; }
-    if (!g_ready) return;
     std::lock_guard<std::mutex> lk(g_mu);
-    if (!g_cache_mb || g_quit) return;
-    for (const auto& id : ids)
-        if (!id.empty() && !plex_track(id) && std::find(g_queue.begin(), g_queue.end(), id) == g_queue.end()) g_queue.push_back(id);
-    while (g_queue.size() > 4) g_queue.pop_front();
-    g_cv.notify_all();
+    enqueue_cache(ids, priority);
+}
+
+bool yt_claim_playback(const std::string& id)
+{
+    if (!valid_video_id(id)) return false;
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_playback = id;
+    g_queue.erase(std::remove(g_queue.begin(), g_queue.end(), id), g_queue.end());
+    return g_downloading == id;
+}
+
+bool yt_cache_active(const std::string& id, bool cancel)
+{
+    if (!valid_video_id(id)) return false;
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_downloading != id) return false;
+    if (cancel && g_playback == id) g_cancel_download = true;
+    return true;
+}
+
+void yt_release_playback(const std::string& id, bool cache_after)
+{
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_playback != id) return;
+    g_playback.clear();
+    if (cache_after) enqueue_cache({id}, false);
 }
 
 bool PcmProcess::start(const std::string& input, double start_seconds, bool is_page, bool background)
