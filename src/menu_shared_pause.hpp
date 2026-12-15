@@ -213,7 +213,7 @@ private:
         wc.hbrBackground=GetSysColorBrush(COLOR_BTNFACE);
         wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512));
         if(!RegisterClassW(&wc))return;
-        panel=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,L"Custom Radio Settings",
+        panel=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,L"FortuN Enhanced Radio",
             WS_POPUP|WS_BORDER,0,0,224,42,game,nullptr,wc.hInstance,nullptr);
         if(!panel){UnregisterClassW(wc.lpszClassName,wc.hInstance);return;}
         SetWindowLongPtrW(panel,GWLP_USERDATA,LONG_PTR(this));
@@ -222,7 +222,7 @@ private:
             SendMessageW(wnd,WM_SETFONT,WPARAM(GetStockObject(DEFAULT_GUI_FONT)),TRUE);
             return wnd;
         };
-        add(launch,L"BUTTON",L"Custom Radio Settings",WS_VISIBLE|WS_TABSTOP,0,0,221,39);
+        add(launch,L"BUTTON",L"FortuN Enhanced Radio",WS_VISIBLE|WS_TABSTOP,0,0,221,39);
         tabs=add(tab,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP|WS_VSCROLL,12,12,612,232);
         for(auto& t:menu::stock::tabs)SendMessageW(tabs,CB_ADDSTRING,0,LPARAM(wide(std::string(t.title)).c_str()));
         list=add(40,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_BORDER|WS_TABSTOP,12,46,612,212);

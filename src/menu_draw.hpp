@@ -75,7 +75,7 @@ void paint(const View &v,Box box,Text text,Motion motion={},Thumb tween=nullptr,
     };
     // The first operation is the full-screen backdrop; its low byte is entrance brightness.
     shape({panel_x,panel_y,panel_w,panel_h},(gradient[3]&0xffffff00u)|unsigned(fade*255.f+.5f));
-    label(list_x,title_y,v.tabs.empty() ? short_text(v.title,48) : v.advanced_scope ? "Advanced settings" : "Custom Radio Settings",ink,Face::heading);
+    label(list_x,title_y,v.tabs.empty() ? short_text(v.title,48) : v.advanced_scope ? "Advanced settings" : "FortuN Enhanced Radio",ink,Face::heading);
     const auto pad=v.xbox ? Face::prompt_xbox : Face::prompt_ps;
     if (!v.tabs.empty()) {
         constexpr float icon_y=tabs_y+(stock::tab_h-stock::prompt)/4320;

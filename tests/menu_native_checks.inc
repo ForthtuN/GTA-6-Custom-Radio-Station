@@ -475,7 +475,7 @@ static int check_native_radio(){
     for(const float w:{1280.f,1920.f,2560.f}){
         const float h=w*9.f/16;
         fm::OverlayState hud;
-        hud.controls_title="CUSTOM RADIO CONTROLS";
+        hud.controls_title="FortuN Enhanced";
         hud.controls=controls_list(true);
         REQUIRE(!hud.controls.empty());
         hud.controls.resize(10,{"Previous song","F10","L1 + R2"});

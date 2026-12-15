@@ -5,7 +5,7 @@ static int mock_desktop_client(const wchar_t* arg) {
     auto c=(Channel*)MapViewOfFile(map,FILE_MAP_ALL_ACCESS,0,0,sizeof(Channel));
     REQUIRE(c && c->scene.count>0 && c->revision==1);
     bool title=false;
-    for(int i=0;i<c->scene.count;++i)if(strcmp(c->scene.items[i].text,"Custom Radio Settings")==0)title=true;
+    for(int i=0;i<c->scene.count;++i)if(strcmp(c->scene.items[i].text,"FortuN Enhanced Radio")==0)title=true;
     REQUIRE(title);
     REQUIRE(send(*c,{PointerDown,0,int((fm::menu::tab_area(1).x+.012f)*100000),int((fm::menu::tabs_y+.012f)*100000)}));
     REQUIRE(send(*c,{PointerUp,0,int((fm::menu::tab_area(1).x+.012f)*100000),int((fm::menu::tabs_y+.012f)*100000)}));

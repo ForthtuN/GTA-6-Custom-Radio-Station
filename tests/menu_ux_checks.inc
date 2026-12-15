@@ -79,7 +79,7 @@ static int direct_settings_flow() {
     T(m.view().title=="Playback & volume" && m.view().active_tab==0 && m.view().tabs.size()==6);
     T(glyph("L1",Face::prompt_ps,tabs_y,.11f) && glyph("R1",Face::prompt_ps,tabs_y,.11f));
     T(glyph("Cross",Face::prompt_ps,footer_y,1) && glyph("Circle",Face::prompt_ps,footer_y,1));
-    T(painted("Custom Radio Settings",0,tabs_y));
+    T(painted("FortuN Enhanced Radio",0,tabs_y));
     T(glyph("Square",Face::prompt_ps,hint_y,1));
     int restore_hints=0;
     paint(m.view(),[](auto...){},[&](float x,float y,const std::string& text,unsigned,Face f){
@@ -667,7 +667,7 @@ static int stock_reference_geometry() {
     },[&](float x,float,const std::string &text,unsigned c,Face face) {
         ++ops;
         switch_ink |= x<.55f && text=="Shuffle" && c==focus_ink;
-        heading |= text=="Custom Radio Settings" && face==Face::heading;
+        heading |= text=="FortuN Enhanced Radio" && face==Face::heading;
     });
     T(selected && switch_ink && heading && tab_shapes==6 && ops<=fm::surface::draw_capacity);
     m.move(-100);

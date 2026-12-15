@@ -167,7 +167,7 @@ pub(crate) fn text_for(hash: u32) -> Option<*const c_char> {
 
 fn static_text(hash: u32) -> Option<*const c_char> {
     match hash & !HASH_GEN_BIT {
-        HASH_TITLE_RADIO => Some(c"CUSTOM RADIO SETTINGS".as_ptr()),
+        HASH_TITLE_RADIO => Some(c"FortuN Enhanced Radio".as_ptr()),
         _ => None,
     }
 }
@@ -2083,7 +2083,7 @@ mod tests {
         ACTIVE_SCREEN.store(SCREEN_RADIO, Ordering::Release);
         assert_eq!(
             unsafe { CStr::from_ptr(text_for(HASH_SETTINGS_SCREEN_TITLE).unwrap()) },
-            c"CUSTOM RADIO SETTINGS"
+            c"FortuN Enhanced Radio"
         );
         exercise_shared_input();
         let vt = Box::leak(Box::new(build_vtables(0)));
