@@ -165,7 +165,7 @@ int is_custom_song(float len)
 
 // ---- your music: a ring of stereo float at 48 kHz ----
 std::mutex g_ring_mu;
-// Serialize both feed sources and flush. Lock order: producer, then ring.
+// Lock order when combined: stream, producer, ring. Producer never takes stream.
 std::mutex g_producer_mu;
 std::vector<float> g_ring(kRing * 2);
 uint64_t g_written = 0;            // frames written so far
@@ -193,6 +193,7 @@ struct Stream {
     bool ever_item = false;
     uint64_t short_frames = 0;       // frames in a row the music ran out (nothing new to play)
     bool refill = false;             // ran out: silent until some music is buffered again
+    bool awaiting_flush_pcm = false; // intentional discontinuity, until first new PCM or quiet deadline
     uint64_t recovery_lead = 0;      // adaptive refill target; zero means normal lead
     uint64_t stable_frames = 0;      // clean playback toward reducing the recovery target
 };
@@ -206,6 +207,17 @@ std::atomic<unsigned long long> g_last_heard{0};
 std::atomic<long long> g_replaced{0}, g_missed{0};
 
 uint64_t stream_key(void* h, uint32_t stream) { return (uint64_t)(uintptr_t)h * 0x9E3779B97F4A7C15ull ^ stream; }
+
+void reset_playback(Stream& s)
+{
+    s.cursor_set = false;
+    s.cursor = 0;
+    s.refill = false;
+    s.awaiting_flush_pcm = false;
+    s.recovery_lead = 0;
+    s.stable_frames = 0;
+    s.short_frames = 0;
+}
 
 void note_underrun(Stream& s, uint64_t normal_lead)
 {
@@ -260,16 +272,21 @@ void fill(Stream& s, float* out, uint32_t frames, uint32_t ch)
         std::lock_guard<std::mutex> lk(g_ring_mu);
         const uint64_t w = g_written;
         const uint64_t lead = g_live.load() ? kLeadLive : kLead;
-        if (!s.cursor_set || s.cursor + kTooOld < w || s.cursor > w) {
+        const uint64_t refill_lead = (std::max)(lead, s.recovery_lead);
+        if (!s.cursor_set || s.cursor > w) {
             s.cursor = w > lead ? w - lead : 0;
             s.cursor_set = true;
             s.refill = false;
+        } else if (w - s.cursor > kTooOld) {
+            // A recovery target may equal kTooOld. Do not jump to normal lead
+            // when a producer batch crosses that target. Retain the requested
+            // cushion, without allowing excess latency or overwritten PCM.
+            s.cursor = w - refill_lead;
         }
         if (s.cursor < g_flush_at) s.cursor = g_flush_at;   // skipped: the old audio is not played out
         // After running out, wait for a real cushion before resuming. Half the normal lead (175 ms)
         // repeatedly restarted at the edge and caused another underrun almost immediately. The
-// adaptive target changes only after an underrun; normal playback still starts at its normal lead.
-        const uint64_t refill_lead = (std::max)(lead, s.recovery_lead);
+        // adaptive target changes only after an underrun; normal playback still starts at its normal lead.
         if (s.refill && w - s.cursor >= refill_lead) s.refill = false;
         uint32_t i = 0;
         for (; !s.refill && i < frames && s.cursor < w; ++i, ++s.cursor) {
@@ -278,7 +295,9 @@ void fill(Stream& s, float* out, uint32_t frames, uint32_t ch)
             else tmp[i] = 0.5f * (g_ring[k] + g_ring[k + 1]);
         }
         // The music ran out while Custom plays (the player fell behind): note gaps you'd hear.
-        if (i < frames && g_custom_playing.load()) {
+        const bool intentional_gap = s.awaiting_flush_pcm && GetTickCount64() < g_quiet_until.load();
+        if (i || !intentional_gap) s.awaiting_flush_pcm = false;
+        if (i < frames && g_custom_playing.load() && !intentional_gap) {
             if (!s.refill) {
                 s.refill = true;
                 note_underrun(s, lead);
@@ -805,19 +824,30 @@ void game_feed_set_live(bool on)
     if (g_live.exchange(on) == on) return;
     // Switched between a live source and the others: streams take their place again at the new lead.
     std::lock_guard<std::mutex> lk(g_st_mu);
-    for (auto& kv : g_streams) {
-        kv.second.cursor_set = false;
-        kv.second.recovery_lead = 0;
-        kv.second.stable_frames = 0;
-    }
+    for (auto& kv : g_streams) reset_playback(kv.second);
 }
 
 void game_feed_flush()
 {
-    // Wait for an in-flight batch to publish before recording the skip point.
+    // Exclude reader completions and in-flight producer batches across the skip.
+    std::lock_guard<std::mutex> streams(g_st_mu);
     std::lock_guard<std::mutex> producer(g_producer_mu);
     std::lock_guard<std::mutex> lk(g_ring_mu);
     g_flush_at = g_written;
+    for (auto& kv : g_streams) {
+        auto& s = kv.second;
+        const bool had_cursor = s.cursor_set;
+        reset_playback(s);
+        s.cursor = g_flush_at;
+        s.cursor_set = had_cursor;
+        s.awaiting_flush_pcm = true;
+    }
+    // The next push initializes fresh interpolation history, even at the same rate.
+    // Keep the limiter envelope and user/track gain intact on seek.
+    g_in_rate = 0;
+    g_in_pos = 1.0;
+    g_work.clear();
+    g_staged.clear();
     g_quiet_until = GetTickCount64() + 4000;
 }
 

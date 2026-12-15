@@ -18,6 +18,14 @@ struct PcmProcessTestAccess {
         pcm.pipe_ = pipe;
         pcm.proc_ = process;
     }
+    static void clock(PcmProcess& pcm, unsigned long long (*clock)(), bool page, bool background) {
+        pcm.watchdog_clock_ = clock;
+        pcm.page_input_ = page;
+        pcm.background_ = background;
+    }
+    static DWORD priority(const PcmProcess& pcm) {
+        return GetPriorityClass(static_cast<HANDLE>(pcm.proc_));
+    }
 };
 }
 
@@ -54,6 +62,60 @@ int writer(HANDLE pipe, HANDLE ready, HANDLE proceed, bool truncated) {
 }
 
 #define CHECK(expr) do { if (!(expr)) { std::cerr << "FAIL line " << __LINE__ << ": " #expr << '\n'; return false; } } while (0)
+unsigned long long fake_now = 100;
+unsigned long long fake_clock() { return fake_now; }
+bool watchdog_case(bool page, bool midtrack, bool trickle, bool background = false) {
+    Handle rd, wr, proc;
+    CHECK(CreatePipe(&rd.value, &wr.value, nullptr, 0));
+    // A real silent decoder remains alive while the test controls pipe bytes.
+    // No self-process handle is used, so normal stop() can terminate it safely.
+    const auto exe = fake_youtube::executable();
+    auto cmd = L"\"" + exe.wstring() + L"\" --silent-decoder";
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    CHECK(CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                         CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi));
+    CloseHandle(pi.hThread);
+    proc.value = pi.hProcess;
+    fm::PcmProcess pcm;
+    fm::PcmProcessTestAccess::attach(pcm, rd.release(), proc.release());
+    fm::PcmProcessTestAccess::clock(pcm, fake_clock, page, background);
+    fake_now = 100;
+    int16_t out[2]{};
+    if (midtrack) {
+        // Consume more than half of the startup budget before the first
+        // complete frame; the subsequent midtrack budget must start fresh.
+        CHECK(pcm.read(out, 1, {}).status == PcmReadStatus::again);
+        const unsigned startup = page ? 10000 : 4000;
+        for (unsigned elapsed = 500; elapsed <= startup * 3 / 4; elapsed += 500) {
+            fake_now += 500;
+            CHECK(pcm.read(out, 1, {}).status == PcmReadStatus::again);
+        }
+        CHECK(write_bytes(wr.value, bytes.data(), 4));
+        CHECK(pcm.read(out, 1, {}).status == PcmReadStatus::data);
+    }
+    CHECK(pcm.read(out, 1, {}).status == PcmReadStatus::again);
+    const unsigned limit = background ? 60000 : midtrack ? 8000 : page ? 10000 : 4000;
+    const unsigned step = background ? 1000 : 500;
+    for (unsigned elapsed = step; elapsed < limit; elapsed += step) {
+        fake_now += step;
+        if (trickle && elapsed <= 1500)
+            CHECK(write_bytes(wr.value, bytes.data(), 1));
+        const auto r = pcm.read(out, 1, {});
+        CHECK(r.status == PcmReadStatus::again && r.frames == 0);
+        if (elapsed == 1000) {
+            fake_now += 60000; // suspended polling must not consume or reset budget
+            CHECK(pcm.read(out, 1, {}).status == PcmReadStatus::again);
+        }
+    }
+    fake_now += step;
+    CHECK(pcm.read(out, 1, {}).status == PcmReadStatus::failed);
+    CHECK(write_bytes(wr.value, bytes.data(), 4));
+    CHECK(pcm.read(out, 1, {}).status == PcmReadStatus::failed); // sticky
+    CHECK(pcm.read(out, 1, [] { return true; }).status == PcmReadStatus::cancelled);
+    return true;
+}
 bool scenario(bool truncated) {
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     Handle rd, wr, ready, proceed, child, thread;
@@ -209,8 +271,14 @@ bool active_handoff() {
     CHECK(!fm::yt_cache_active(id));
     fm::yt_prefetch({id, id}, true);
     CHECK(!fm::yt_downloading(id)); // reserved by foreground; no queued duplicate
+    {
+        std::ofstream hold(fixture.tools / L"hold-decoder.flag");
+        hold.put('x');
+        CHECK(hold.good());
+    }
     fm::PcmProcess playback;
     CHECK(playback.start("https://www.youtube.com/watch?v=" + id, 0, true));
+    CHECK(fm::PcmProcessTestAccess::priority(playback) == BELOW_NORMAL_PRIORITY_CLASS);
     int16_t out[4]{};
     fm::PcmReadResult r{};
     CHECK(fake_youtube::until([&] {
@@ -222,11 +290,20 @@ bool active_handoff() {
     CHECK(!fs::exists(fixture.tools / L"overlap.flag"));
     playback.stop();
     fm::yt_release_playback(id, false);
+    const auto local = (fixture.root / L"cache" / L"fixture.m4a").string();
+    CHECK(playback.start(local, 1.0, false));
+    CHECK(fm::PcmProcessTestAccess::priority(playback) == NORMAL_PRIORITY_CLASS);
+    CHECK(playback.start(local, 0, false, true));
+    CHECK(fm::PcmProcessTestAccess::priority(playback) == IDLE_PRIORITY_CLASS);
     return true;
 }
 }
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring(argv[1]) == L"--silent-decoder") {
+        Sleep(15000); // safety bound; normally stopped by fixture after injected timeout
+        return 0;
+    }
     if (const int code = fake_youtube::dispatch(argc, argv); code >= 0) return code;
     if (argc == 6 && std::wstring(argv[1]) == L"--writer")
         return writer(parse_handle(argv[2]), parse_handle(argv[3]), parse_handle(argv[4]),
@@ -245,9 +322,13 @@ int wmain(int argc, wchar_t** argv) {
     const bool truncated = scenario(true);
     const bool cache = cache_lookup();
     const bool handoff = active_handoff();
+    const bool watchdogs = watchdog_case(false, false, true) &&
+        watchdog_case(true, false, false) && watchdog_case(false, true, true) &&
+        watchdog_case(true, true, false) && watchdog_case(false, false, false, true);
     std::cout << "PCM split/starvation/cancellation/EOF: " << (good ? "PASS" : "FAIL") << '\n';
     std::cout << "PCM incomplete tail: " << (truncated ? "PASS" : "FAIL") << '\n';
     std::cout << "YouTube cache lookup: " << (cache ? "PASS" : "FAIL") << '\n';
     std::cout << "Active cache process-tree handoff: " << (handoff ? "PASS" : "FAIL") << '\n';
-    return good && truncated && cache && handoff ? 0 : 1;
+    std::cout << "PCM active-poll watchdogs: " << (watchdogs ? "PASS" : "FAIL") << '\n';
+    return good && truncated && cache && handoff && watchdogs ? 0 : 1;
 }

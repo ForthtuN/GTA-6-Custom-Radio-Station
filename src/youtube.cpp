@@ -945,7 +945,8 @@ bool PcmProcess::start(const std::string& input, double start_seconds, bool is_p
     }
     cmd += L" -vn -f s16le -ac 2 -ar 48000 pipe:1";
     const HANDLE ff = start_hidden(cmd, is_page ? in_rd : nul, out_wr, nul, job,
-                                   background ? IDLE_PRIORITY_CLASS : BELOW_NORMAL_PRIORITY_CLASS);
+                                   background ? IDLE_PRIORITY_CLASS :
+                                   is_page ? BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
     cleanup();
     if (!ff) {
         if (is_page) retire_stream_job(job, page_id);
@@ -960,8 +961,11 @@ bool PcmProcess::start(const std::string& input, double start_seconds, bool is_p
     download_ = downloader;
     page_id_ = page_id;
     pipe_ = out_rd;
-    empty_since_ = 0;
-    last_read_ms_ = 0;
+    stalled_ms_ = 0;
+    last_poll_ms_ = 0;
+    poll_clock_valid_ = false;
+    received_pcm_ = false;
+    watchdog_failed_ = false;
     decoder_done_ms_ = 0;
     tail_size_ = 0;
     started_ms_ = started;
@@ -975,16 +979,24 @@ PcmReadResult PcmProcess::read(int16_t* out, size_t frames, const std::function<
 {
     if (cancelled && cancelled()) return {0, PcmReadStatus::cancelled};
     if (!pipe_) return {0, PcmReadStatus::failed};
+    if (watchdog_failed_) return {0, PcmReadStatus::failed};
     if (!frames) return {0, PcmReadStatus::data};
     auto* p = reinterpret_cast<unsigned char*>(out);
     const size_t want = frames * 4;
     size_t got = tail_size_;
     std::memcpy(p, tail_, got);
     const auto now_at_start = GetTickCount64();
-    // Pausing playback is not a continuous observation of an empty pipe.
-    if (now_at_start - last_read_ms_ > 1000) empty_since_ = 0;
-    last_read_ms_ = now_at_start;
     const auto deadline = now_at_start + 50;
+    // A long gap between observations is not proof of starvation (e.g. pause).
+    // Preserve the previously observed budget, rather than resetting it on resume.
+    auto observe = [&] {
+        const auto now = watchdog_clock_ ? watchdog_clock_() : GetTickCount64();
+        if (poll_clock_valid_ && now >= last_poll_ms_ && now - last_poll_ms_ <= 1000)
+            stalled_ms_ += now - last_poll_ms_;
+        last_poll_ms_ = now;
+        poll_clock_valid_ = true;
+    };
+    observe();
     auto finish = [&](PcmReadStatus status) -> PcmReadResult {
         // A pipe can split a stereo s16 frame anywhere. Carry its unfinished bytes across polls.
         tail_size_ = got % 4;
@@ -999,6 +1011,7 @@ PcmReadResult PcmProcess::read(int16_t* out, size_t frames, const std::function<
     };
     while (got < want) {
         if (cancelled && cancelled()) return finish(PcmReadStatus::cancelled);
+        observe();
         DWORD avail = 0;
         if (!PeekNamedPipe((HANDLE)pipe_, nullptr, 0, nullptr, &avail, nullptr)) {
             const DWORD err = GetLastError();
@@ -1011,8 +1024,12 @@ PcmReadResult PcmProcess::read(int16_t* out, size_t frames, const std::function<
             DWORD n = 0;
             if (!ReadFile((HANDLE)pipe_, p + got, (DWORD)std::min<size_t>(avail, want - got), &n, nullptr) || !n)
                 return finish(PcmReadStatus::failed);
+            const auto prior_frames = got / 4;
             got += n;
-            empty_since_ = 0;
+            if (got / 4 > prior_frames) {
+                received_pcm_ = true;
+                stalled_ms_ = 0;
+            }
         } else {
             const DWORD wait = WaitForSingleObject((HANDLE)proc_, 0);
             if (wait == WAIT_OBJECT_0) {
@@ -1035,9 +1052,15 @@ PcmReadResult PcmProcess::read(int16_t* out, size_t frames, const std::function<
             }
             else if (wait != WAIT_TIMEOUT) return finish(PcmReadStatus::failed);
             const auto now = GetTickCount64();
-            if (!empty_since_) empty_since_ = now;
-            if (now - empty_since_ >= 60000) {
-                L("youtube: no PCM for a minute, giving up on this decoder");
+            // Idle-priority loudness measurement is not audible and may be
+            // starved by the game for much longer than foreground decoding.
+            const unsigned long long limit = background_ ? 60000 :
+                received_pcm_ ? 8000 : page_input_ ? 10000 : 4000;
+            if (stalled_ms_ >= limit) {
+                watchdog_failed_ = true;
+                L("youtube: %s decoder %s stalled for %llu ms of polling (limit %llu ms)",
+                  page_input_ ? "stream" : "cache", received_pcm_ ? "midtrack" : "startup/seek",
+                  stalled_ms_, limit);
                 return finish(PcmReadStatus::failed);
             }
             if (now >= deadline) return finish(PcmReadStatus::again);
@@ -1065,8 +1088,11 @@ void PcmProcess::stop()
     }
     page_id_.clear();
     if (pipe_) { CloseHandle((HANDLE)pipe_); pipe_ = nullptr; }
-    empty_since_ = 0;
-    last_read_ms_ = 0;
+    stalled_ms_ = 0;
+    last_poll_ms_ = 0;
+    poll_clock_valid_ = false;
+    received_pcm_ = false;
+    watchdog_failed_ = false;
     decoder_done_ms_ = 0;
     started_ms_ = 0;
     background_ = false;

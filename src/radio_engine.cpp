@@ -213,6 +213,7 @@ struct YtSource : Source {
     bool is_page = false;
     bool background = false;   // measuring, not playing
     bool await = false;        // waiting for the cache's download of this song
+    bool pending_local_start = false; // selected cached file; launch only after initial seeks
     unsigned long long await_ms = 0;
     double duration = 0;
     bool ok = false;
@@ -234,6 +235,12 @@ struct YtSource : Source {
         if (await) {
             ok = true;
             await_ms = GetTickCount64();
+        } else if (!is_page && !background) {
+            // The radio clock (and possibly a queued scrub) chooses its position
+            // after source selection. Do not start a zero-offset cached decoder
+            // that would immediately be replaced, or one for a cancelled source.
+            pending_local_start = true;
+            ok = true;
         } else {
             ok = proc.start(input, 0, is_page, background);
             if (!ok) ok = recover_stream(0);
@@ -264,7 +271,7 @@ struct YtSource : Source {
     }
     bool seek(uint64_t f) override
     {
-        if (await) {   // starts there once the download is done
+        if (await || pending_local_start) { // the first launch uses the last requested position
             pos = f;
             return true;
         }
@@ -308,6 +315,15 @@ struct YtSource : Source {
     {
         if (cancelled && cancelled()) return {0, PcmReadStatus::cancelled};
         if (!ok) return {0, PcmReadStatus::failed};
+        if (pending_local_start && f) {
+            pending_local_start = false;
+            ok = proc.start(input, (double)pos / rate, false, background);
+            if (cancelled && cancelled()) { proc.stop(); return {0, PcmReadStatus::cancelled}; }
+            if (!ok) ok = recover_stream(pos);
+            if (cancelled && cancelled()) { proc.stop(); return {0, PcmReadStatus::cancelled}; }
+            if (!ok) return {0, PcmReadStatus::failed};
+        }
+        if (pending_local_start) return {0, PcmReadStatus::data}; // zero-frame read does not launch
         if (await) {
             std::wstring cached;
             const auto handoff = yt_playback_handoff(id, GetTickCount64() - await_ms, cancelled, cached);

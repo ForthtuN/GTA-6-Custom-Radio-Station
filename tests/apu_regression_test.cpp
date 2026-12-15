@@ -267,12 +267,18 @@ bool feed_reference() {
             if (n > kRing) CHECK(ref.written - before > kRing);
             if (n == 960) {
                 game_feed_flush();
+                ref.rate = 0;
+                ref.pos = 1.0;
+                ref.work.clear();
                 CHECK(g_flush_at == ref.written);
             }
         }
     }
     // A real reader must start at the flush boundary and see only subsequently published PCM.
     game_feed_flush();
+    ref.rate = 0;
+    ref.pos = 1.0;
+    ref.work.clear();
     const uint64_t flush = ref.written;
     std::array<int16_t, 64> pcm{};
     pcm.fill(12345);
@@ -412,6 +418,87 @@ bool adaptive_refill_recovery() {
     g_custom_playing = false;
     return true;
 }
+bool flush_during_refill() {
+    Fixture f;
+    reset_feed();
+    game_feed_set_live(false);
+    auto& s = g_streams[stream_key(h, 7)];
+    const auto generation = s.generation;
+    s.cursor_set = true;
+    s.refill = true;
+    s.recovery_lead = kMaxRecoveryLead;
+    s.stable_frames = 123;
+    s.short_frames = 456;
+    g_written = kLead;
+    game_feed_flush();
+    CHECK(s.cursor_set && s.cursor == g_flush_at && !s.refill && !s.recovery_lead && !s.stable_frames && !s.short_frames);
+    CHECK(s.generation == generation && s.dj && g_flush_at == kLead);
+    g_custom_playing = true;
+    Audio out{};
+    fill(s, out.data(), 4, 2);
+    CHECK(s.awaiting_flush_pcm && !s.refill && !s.recovery_lead && !s.short_frames);
+    g_written += kLead + 8;
+    for (uint64_t i = g_flush_at; i < g_written; ++i)
+        g_ring[(i % kRing) * 2] = g_ring[(i % kRing) * 2 + 1] = 0.25f;
+    fill(s, out.data(), 4, 2);
+    CHECK(s.cursor == g_flush_at + 4 && !s.refill && !s.awaiting_flush_pcm);
+    for (float v : out) CHECK(v == 0.25f);
+    s.cursor = g_written;
+    fill(s, out.data(), 4, 2);
+    CHECK(s.refill && s.recovery_lead == kRecoveryLead);
+    // A genuinely stalled startup also recovers once the quiet deadline expires.
+    game_feed_flush();
+    g_quiet_until = 0;
+    fill(s, out.data(), 4, 2);
+    CHECK(!s.awaiting_flush_pcm && s.refill && s.recovery_lead == kRecoveryLead);
+    g_custom_playing = false;
+    return true;
+}
+bool max_recovery_overshoot() {
+    Fixture f;
+    reset_feed();
+    Stream s{};
+    s.cursor_set = true;
+    s.refill = true;
+    s.recovery_lead = kMaxRecoveryLead;
+    Audio out{};
+    g_written = kMaxRecoveryLead - 1;
+    fill(s, out.data(), 4, 2);
+    CHECK(s.refill && s.cursor == 0);
+    g_written += 100;
+    fill(s, out.data(), 4, 2);
+    CHECK(!s.refill && s.cursor == g_written - kMaxRecoveryLead + 4);
+    fill(s, out.data(), 4, 2);
+    CHECK(s.cursor == g_written - kMaxRecoveryLead + 8);
+    // A genuinely overwritten cursor must jump to retained PCM, not normal lead.
+    s.refill = true;
+    g_written = s.cursor + kRing + 1;
+    fill(s, out.data(), 4, 2);
+    CHECK(!s.refill && s.cursor == g_written - kMaxRecoveryLead + 4);
+    return true;
+}
+bool flush_discards_resampler_history() {
+    Fixture f;
+    reset_feed();
+    for (unsigned hz : {44100u, 48000u, 96000u}) {
+        std::vector<int16_t> loud(960 * 2, 32767), silence(64 * 2, 0);
+        game_feed_set_boost_db(6.0f);
+        game_feed_push(loud.data(), 960, hz, 1.0f);
+        const float limiter_gain = g_feed_limiter.gain();
+        const float boost = g_feed_boost.load();
+        CHECK(limiter_gain < 0.99f);
+        game_feed_flush();
+        CHECK(g_feed_limiter.gain() == limiter_gain && g_feed_boost.load() == boost);
+        CHECK(g_work.empty() && g_staged.empty() && g_in_rate == 0 && g_in_pos == 1.0);
+        game_feed_push(silence.data(), 64, hz, 1.0f);
+        CHECK(g_written > g_flush_at);
+        for (uint64_t i = g_flush_at; i < g_written; ++i) {
+            CHECK(g_ring[(i % kRing) * 2] == 0.0f);
+            CHECK(g_ring[(i % kRing) * 2 + 1] == 0.0f);
+        }
+    }
+    return true;
+}
 }
 
 int main() {
@@ -434,5 +521,8 @@ int main() {
     run("feed limiter resets at a new track boundary", feed_limiter_resets_at_track_boundary());
     run("zero-output producer avoids reader lock", no_output_avoids_reader_lock());
     run("adaptive underrun refill, bounded growth and stable decay", adaptive_refill_recovery());
+    run("flush resets stream recovery without losing classification", flush_during_refill());
+    run("max recovery overshoot retains cushion", max_recovery_overshoot());
+    run("flush discards interpolation history but preserves gain", flush_discards_resampler_history());
     return failures ? 1 : 0;
 }

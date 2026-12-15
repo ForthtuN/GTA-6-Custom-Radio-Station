@@ -88,7 +88,12 @@ inline int dispatch(int argc, wchar_t** argv) {
     }
     const auto exe = executable();
     const auto name = exe.filename().wstring();
-    if (name == L"ffmpeg.exe") return pcm() ? 0 : 11;
+    if (name == L"ffmpeg.exe") {
+        if (!pcm()) return 11;
+        // Priority tests query the actual live decoder handle before stop().
+        if (fs::exists(L"hold-decoder.flag")) Sleep(15000);
+        return 0;
+    }
     if (name != L"yt-dlp.exe") return -1;
     bool stream = false;
     for (int i = 1; i + 1 < argc; ++i)

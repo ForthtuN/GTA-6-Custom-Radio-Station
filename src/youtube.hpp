@@ -99,8 +99,13 @@ private:
     void* download_ = nullptr; // yt-dlp exit status, for streamed songs
     std::string page_id_;      // retains the download reservation until job exit is confirmed
     void* pipe_ = nullptr;
-    unsigned long long empty_since_ = 0;
-    unsigned long long last_read_ms_ = 0;
+    // Watchdog counts observed polling time, not time spent paused.
+    unsigned long long stalled_ms_ = 0;
+    unsigned long long last_poll_ms_ = 0;
+    bool poll_clock_valid_ = false;
+    bool received_pcm_ = false;
+    bool watchdog_failed_ = false;
+    unsigned long long (*watchdog_clock_)() = nullptr; // private fixture clock
     unsigned long long decoder_done_ms_ = 0;
     unsigned long long started_ms_ = 0;
     bool background_ = false;

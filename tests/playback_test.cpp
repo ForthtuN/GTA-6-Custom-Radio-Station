@@ -14,6 +14,7 @@
 
 namespace {
 DWORD rate_hz, frame_size;
+std::atomic<void (*)(DWORD, DWORD)> on_test_write{nullptr};
 MMRESULT test_open(HWAVEOUT* dev, UINT, LPCWAVEFORMATEX fmt, DWORD_PTR, DWORD_PTR, DWORD) {
     rate_hz = fmt->nSamplesPerSec;
     frame_size = fmt->nBlockAlign;
@@ -25,6 +26,8 @@ MMRESULT test_header(HWAVEOUT, WAVEHDR*, UINT) { return MMSYSERR_NOERROR; }
 MMRESULT test_write(HWAVEOUT, WAVEHDR* hdr, UINT) {
     Sleep(hdr->dwBufferLength * 1000 / (rate_hz * frame_size));
     hdr->dwFlags |= WHDR_DONE;
+    if (auto callback = on_test_write.load())
+        callback(rate_hz, hdr->dwBufferLength / frame_size);
     return MMSYSERR_NOERROR;
 }
 }
@@ -34,8 +37,38 @@ bool test_plex_cached(const std::string&, std::wstring& path) {
     path = fixture_audio;
     return true;
 }
+// Trace the actual successful PcmProcess::start calls (including jobs killed
+// before the fake child could write a marker). Still exercise the real decoder
+// launch, pipe, cancellation and job retirement implementation.
+struct DecoderLaunch {
+    std::string input;
+    double offset;
+    bool page;
+    bool background;
+};
+std::mutex decoder_trace_mu;
+std::vector<DecoderLaunch> decoder_trace;
+struct TracedPcmProcess : PcmProcess {
+    bool start(const std::string& input, double offset, bool page, bool background = false) {
+        const bool ok = PcmProcess::start(input, offset, page, background);
+        if (ok) {
+            std::lock_guard<std::mutex> lk(decoder_trace_mu);
+            decoder_trace.push_back({input, offset, page, background});
+        }
+        return ok;
+    }
+};
+void clear_decoder_trace() {
+    std::lock_guard<std::mutex> lk(decoder_trace_mu);
+    decoder_trace.clear();
+}
+std::vector<DecoderLaunch> read_decoder_trace() {
+    std::lock_guard<std::mutex> lk(decoder_trace_mu);
+    return decoder_trace;
+}
 }
 #define plex_cached test_plex_cached
+#define PcmProcess TracedPcmProcess
 #define waveOutOpen test_open
 #define waveOutClose test_device
 #define waveOutPause test_device
@@ -45,6 +78,7 @@ bool test_plex_cached(const std::string&, std::wstring& path) {
 #define waveOutUnprepareHeader test_header
 #define waveOutWrite test_write
 #include "../src/radio_engine.cpp"
+#undef PcmProcess
 
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
@@ -615,6 +649,131 @@ bool cached_completion(const fs::path& root) {
     CHECK(!source.is_page && tools.no_stream());
     return true;
 }
+
+bool finish_fixture_cache(fake_youtube::Fixture& tools) {
+    std::ofstream(tools.tools / L"finish-cache.flag").put('x');
+    std::wstring path;
+    return fake_youtube::until([&] {
+        return !fm::yt_cache_active(fake_youtube::id) && fm::yt_cached(fake_youtube::id, path);
+    });
+}
+
+bool cached_initial_seek(const fs::path& root) {
+    fake_youtube::Fixture tools;
+    CHECK(tools.start(root));
+    CHECK(finish_fixture_cache(tools));
+    fm::clear_decoder_trace();
+    const fm::YtTrack track{fake_youtube::id, "Cached", "", 12};
+    int16_t pcm[4]{};
+    // Selection, multiple seeks, a zero-frame poll and cancellation all precede
+    // the first actual read. None should create a decoder.
+    {
+        auto source = fm::open_youtube(track);
+        CHECK(source && source->rate == 48000);
+        CHECK(fm::read_decoder_trace().empty());
+        CHECK(source->seek(48000 * 2));
+        CHECK(source->seek(48000 * 4 + 19));
+        CHECK(source->read_chunk(pcm, 0, {}).frames == 0);
+        CHECK(source->read_chunk(pcm, 2, [] { return true; }).status == fm::PcmReadStatus::cancelled);
+        CHECK(fm::read_decoder_trace().empty());
+    }
+    // Re-select the cached source and read at the final requested offset.
+    auto source = fm::open_youtube(track);
+    CHECK(source && source->seek(48000 * 2) && source->seek(48000 * 4 + 19));
+    fm::PcmReadResult r{};
+    CHECK(fake_youtube::until([&] {
+        r = source->read_chunk(pcm, 2, {});
+        return r.status != fm::PcmReadStatus::again;
+    }));
+    CHECK(r.status == fm::PcmReadStatus::data && r.frames == 2 && pcm[0] == 1234);
+    const auto launches = fm::read_decoder_trace();
+    CHECK(launches.size() == 1 && !launches[0].page && !launches[0].background);
+    CHECK(launches[0].offset == (48000 * 4 + 19) / 48000.0);
+    std::wstring cached;
+    CHECK(fm::yt_cached(track.id, cached) && launches[0].input == fm::narrow(cached));
+    source.reset();
+    fm::clear_decoder_trace();
+    // A normal track start also has exactly one decoder launch, at zero.
+    source = fm::open_youtube(track);
+    CHECK(source && fm::read_decoder_trace().empty());
+    CHECK(fake_youtube::until([&] {
+        r = source->read_chunk(pcm, 2, {});
+        return r.status != fm::PcmReadStatus::again;
+    }));
+    CHECK(r.status == fm::PcmReadStatus::data && r.frames == 2);
+    const auto normal = fm::read_decoder_trace();
+    CHECK(normal.size() == 1 && !normal[0].page && normal[0].offset == 0.0);
+    CHECK(tools.no_stream());
+    return true;
+}
+
+// Drive the actual worker across a station detour without wall-clock timing
+// assumptions. The mock output switches after exactly one remote PCM batch.
+// The virtual clock is enabled but frozen, so the exact memo offset is known.
+std::atomic<fm::RadioEngine*> clock_engine{nullptr};
+std::atomic<unsigned> clock_publications{0}, clock_writes{0};
+std::atomic<DWORD> initial_frames{0};
+std::atomic<bool> clock_switch_ok{true};
+void clock_log(const char* fmt, ...) {
+    if (std::strcmp(fmt, "custom-radio: [%s] %s") != 0) return;
+    va_list args;
+    va_start(args, fmt);
+    const bool remote = std::strcmp(va_arg(args, const char*), "Clock playlist") == 0;
+    va_end(args);
+    if (remote && clock_publications.fetch_add(1) == 0)
+        if (auto* engine = clock_engine.load()) engine->seek_by(4000);
+}
+void clock_write(DWORD rate, DWORD frames) {
+    auto* engine = clock_engine.load();
+    if (!engine || engine->station_index() != 1 || rate != 48000 || !frames) return;
+    const unsigned n = clock_writes.fetch_add(1);
+    if (n == 0) initial_frames = frames;
+    if (n < 2 && !engine->select_station(0)) clock_switch_ok = false;
+}
+bool cached_clock_reentry(const fs::path& root, const std::vector<std::wstring>& files) {
+    fake_youtube::Fixture tools;
+    CHECK(tools.start(root));
+    CHECK(finish_fixture_cache(tools));
+    fm::clear_decoder_trace();
+    fm::RadioEngine engine;
+    struct Stop {
+        fm::RadioEngine& engine;
+        ~Stop() { engine.stop(); on_test_write = nullptr; clock_engine = nullptr; }
+    } stop{engine};
+    clock_publications = 0;
+    clock_writes = 0;
+    initial_frames = 0;
+    clock_switch_ok = true;
+    clock_engine = &engine;
+    on_test_write = clock_write;
+    engine.start(clock_log, {{L"Local",""}, {L"Clock playlist","fixture",true}}, files, false, 0, 0);
+    engine.set_tracks(1, {{fake_youtube::id, "Clock cached", "", 12}});
+    engine.set_radio_clock(true);
+    engine.set_clock_running(false);
+    engine.heartbeat();
+    engine.set_playing(true);
+    CHECK(engine.select_station(1));
+    auto returned_to_local = [&](unsigned count) {
+        return fake_youtube::until([&] {
+            engine.heartbeat();
+            return clock_writes.load() == count && engine.station_index() == 0 &&
+                engine.now_playing().title == "A";
+        });
+    };
+    CHECK(returned_to_local(1));
+    CHECK(clock_switch_ok && initial_frames.load() > 0);
+    auto launches = fm::read_decoder_trace();
+    CHECK(launches.size() == 1 && !launches[0].page && launches[0].offset == 4.0);
+    CHECK(engine.select_station(1));
+    CHECK(returned_to_local(2));
+    launches = fm::read_decoder_trace();
+    CHECK(clock_switch_ok && clock_publications.load() == 2);
+    CHECK(launches.size() == 2 && !launches[1].page && launches[1].input == launches[0].input);
+    // Memo uses double seconds, then converts back to whole PCM frames.
+    CHECK(std::fabs(launches[1].offset - (4.0 + initial_frames.load() / 48000.0)) <= 1.01 / 48000.0);
+    CHECK(tools.no_stream());
+    return true;
+}
 }
 int wmain(int argc, wchar_t** argv) {
     if (const int code = fake_youtube::dispatch(argc, argv); code >= 0) return code;
@@ -654,5 +813,7 @@ int wmain(int argc, wchar_t** argv) {
     run("queued target grace expires before same-ID stream fallback", queued_cache_grace_falls_back_to_stream(root / L"queued-stream-fallback-youtube"));
     run("page backward seek and stop/revisit retire previous downloader", stream_retirement(root / L"retire-youtube"));
     run("active cache completes into local playback", cached_completion(root / L"complete-youtube"));
+    run("cached selection coalesces initial seeks and cancellation launches nothing", cached_initial_seek(root / L"initial-seek-youtube"));
+    run("cached radio clock reentry restores exact memo with one decoder launch", cached_clock_reentry(root / L"clock-seek-youtube", files));
     return failures ? 1 : 0;
 }
