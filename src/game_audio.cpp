@@ -28,7 +28,7 @@ constexpr uintptr_t kEnqueueIatRva = 0x6794158;
 // runner may decode on its own threads after XApuEnqueueCommand returns (vodka's LARP_AUDIO_ASYNC), and
 // then only a result the game dequeues is sure to hold the decoded packet.
 constexpr uintptr_t kDequeueIatRva = 0x6794148;
-constexpr uint32_t kActivate = 1, kDeactivate = 2, kProcess = 3;
+constexpr uint32_t kActivate = 1, kDeactivate = 2, kProcess = 3, kReset = 5;
 constexpr unsigned kRate = 48000;                  // the game's decode rate
 constexpr size_t kRing = kRate * 4;                // 4 s of your music, stereo
 constexpr uint64_t kLead = kRate * 35 / 100;       // a new stream starts this far behind the newest sample
@@ -159,6 +159,8 @@ int is_custom_song(float len)
 
 // ---- your music: a ring of stereo float at 48 kHz ----
 std::mutex g_ring_mu;
+// Serialize both feed sources and flush. Lock order: producer, then ring.
+std::mutex g_producer_mu;
 std::vector<float> g_ring(kRing * 2);
 uint64_t g_written = 0;            // frames written so far
 uint64_t g_flush_at = 0;           // frame where the newest song / skip starts
@@ -166,9 +168,12 @@ std::atomic<unsigned long long> g_quiet_until{0};   // a skip / source change: i
 unsigned g_in_rate = 0;
 double g_in_pos = 1.0;             // resampler read position in g_work
 std::vector<float> g_work;         // last 3 input frames, then the new ones (stereo)
+std::vector<float> g_staged;       // reusable PCM batch, protected by g_producer_mu
 
 // ---- decode streams ----
 struct Stream {
+    uint64_t generation = 0;
+    unsigned lifecycle_calls = 0;    // lifecycle calls currently inside the underlying enqueue
     bool have_prev = false;
     uint32_t prev_crc = 0;
     bool custom = false;
@@ -187,10 +192,21 @@ unsigned long long g_refill_note_ms = 0;
 unsigned g_refills = 0;
 std::mutex g_st_mu;
 std::unordered_map<uint64_t, Stream> g_streams;   // key: connection handle ^ stream id
+uint64_t g_generation = 0, g_ticket = 0; // protected by g_st_mu
+std::atomic<uint64_t> g_hook_epoch{0};
 std::atomic<unsigned long long> g_last_heard{0};
 std::atomic<long long> g_replaced{0}, g_missed{0};
 
 uint64_t stream_key(void* h, uint32_t stream) { return (uint64_t)(uintptr_t)h * 0x9E3779B97F4A7C15ull ^ stream; }
+
+// Lose the classification, not the count of lifecycle calls already in flight.
+void invalidate(Stream& s)
+{
+    const unsigned lifecycle_calls = s.lifecycle_calls;
+    s = Stream{};
+    s.lifecycle_calls = lifecycle_calls;
+    s.generation = ++g_generation;
+}
 
 bool seh_copy(void* dst, const void* src, size_t n)
 {
@@ -250,13 +266,15 @@ void fill(Stream& s, float* out, uint32_t frames, uint32_t ch)
 // A PROCESS command whose decoded sound is changed when the game dequeues its result.
 struct Pending {
     uint64_t key = 0;        // stream_key(handle, stream)
-    uint32_t stream = 0, sequence = 0;
+    uint64_t generation = 0, ticket = 0;
+    uint32_t stream = 0, sequence = 0, options = 0;
+    uint64_t context = 0;
     bool custom = false, dj = false;
-    uintptr_t out = 0;
-    uint32_t frames = 0, out_len = 0;
+    uintptr_t in = 0, out = 0;
+    uint32_t frames = 0, in_len = 0, out_len = 0;
 };
 std::unordered_map<void*, std::deque<Pending>> g_pending;   // by connection handle, in enqueue order
-constexpr size_t kMaxPending = 1024;                        // per connection; older ones are dropped
+constexpr size_t kMaxPending = 1024;                        // per connection
 std::atomic<long long> g_unmatched{0};
 
 // Fingerprints one packet (the packet is the game's input, readable before it is decoded) and decides
@@ -346,19 +364,18 @@ void analyse(Stream& s, uint64_t skey, const uint8_t* c, uint32_t frames, uint32
 }
 
 // Changes one decoded packet: silence for the DJ, your music for Custom's song. Called with g_st_mu held.
-void apply(const Pending& p)
+void apply(const Pending& p, uint32_t frames, uint32_t out_len)
 {
-    if (!p.out || !p.frames) return;
-    Stream& s = g_streams[p.key];
+    auto it = g_streams.find(p.key);
+    if (it == g_streams.end() || it->second.generation != p.generation) return;
+    Stream& s = it->second;
+    const uint32_t ch = out_len / (4 * frames);
     if (p.dj) {
-        const uint32_t ch = s.ch ? s.ch : 1;
-        seh_zero(reinterpret_cast<void*>(p.out), (std::min)(p.out_len, p.frames * 4u * ch));
+        seh_zero(reinterpret_cast<void*>(p.out), out_len);
     }
     if (p.custom) {
         ++s.replaced;
-        const uint32_t ch = p.out_len / (4 * p.frames) >= 2 ? 2 : 1;
-        const uint32_t n = (std::min)(p.frames, p.out_len / (4 * ch));
-        fill(s, reinterpret_cast<float*>(p.out), n, ch);
+        fill(s, reinterpret_cast<float*>(p.out), frames, ch);
         g_last_heard = GetTickCount64();
         ++g_replaced;
     }
@@ -368,52 +385,89 @@ HRESULT hooked_enqueue(void* h, const uint8_t* cmd, uint32_t* total)
 {
     const EnqueueFn next = g_next.load();
     uint8_t c[64];
-    if (!g_on.load() || !cmd || !seh_copy(c, cmd, sizeof c)) return next(h, cmd, total);
-    uint32_t kind, stream, sequence;
+    // Lifecycle commands can be just the 24-byte packed CommandId.
+    if (!g_on.load() || !cmd || !seh_copy(c, cmd, 24)) return next(h, cmd, total);
+    uint32_t kind, stream, sequence, options;
+    uint64_t context;
     memcpy(&kind, c, 4);
     memcpy(&stream, c + 4, 4);
     memcpy(&sequence, c + 8, 4);
-    if (kind != kActivate && kind != kDeactivate && kind != kProcess) return next(h, cmd, total);
+    memcpy(&options, c + 12, 4);
+    memcpy(&context, c + 16, 8);
+    if (kind != kActivate && kind != kDeactivate && kind != kProcess && kind != kReset)
+        return next(h, cmd, total);
 
     const uint64_t key = stream_key(h, stream);
-    if (kind != kProcess) {
-        const HRESULT hr = next(h, cmd, total);
-        std::lock_guard<std::mutex> lk(g_st_mu);
-        g_streams[key] = Stream{};
-        return hr;
-    }
-
     // Process: { id[24], pitch_ramp, target_pitch, first_frame, frame_count, input_length, input*, output_length, output* }
-    uint32_t frames, in_len, out_len;
-    uintptr_t in_ptr, out_ptr;
-    memcpy(&frames, c + 36, 4);
-    memcpy(&in_len, c + 40, 4);
-    memcpy(&in_ptr, c + 44, 8);
-    memcpy(&out_len, c + 52, 4);
-    memcpy(&out_ptr, c + 56, 8);
+    uint32_t frames = 0, in_len = 0, out_len = 0;
+    uintptr_t in_ptr = 0, out_ptr = 0;
+    const bool process = kind == kProcess && seh_copy(c + 24, cmd + 24, 40);
+    if (process) {
+        memcpy(&frames, c + 36, 4);
+        memcpy(&in_len, c + 40, 4);
+        memcpy(&in_ptr, c + 44, 8);
+        memcpy(&out_len, c + 52, 4);
+        memcpy(&out_ptr, c + 56, 8);
+    }
 
     // Decide before the packet is queued: a runner that decodes on its own threads may hand the result
     // to the game (on another thread) before XApuEnqueueCommand even returns.
-    bool queued = false;
+    bool tracked = false;
+    uint64_t ticket = 0, generation = 0, epoch = 0;
     {
         std::lock_guard<std::mutex> lk(g_st_mu);
-        Stream& s = g_streams[key];
-        analyse(s, key, c, frames, in_len, in_ptr, out_len);
-        if ((s.custom || s.dj) && out_ptr && frames) {
-            auto& q = g_pending[h];
-            if (q.size() >= kMaxPending) q.pop_front();
-            q.push_back(Pending{key, stream, sequence, s.custom, s.dj, out_ptr, frames, out_len});
-            queued = true;
+        if (g_on.load()) {
+            tracked = true;
+            epoch = g_hook_epoch;
+            Stream& s = g_streams[key];
+            // Hook entry order need not be the runner's queue order. Discard old
+            // classification at lifecycle boundaries and leave overlapping packets alone.
+            if (!s.generation || !process) invalidate(s);
+            generation = s.generation;
+            if (kind != kProcess) {
+                ++s.lifecycle_calls;
+            } else if (process && !s.lifecycle_calls) {
+                analyse(s, key, c, frames, in_len, in_ptr, out_len);
+                if ((s.custom || s.dj) && out_ptr && frames) {
+                    auto& q = g_pending[h];
+                    if (q.size() < kMaxPending) {
+                        ticket = ++g_ticket;
+                        q.push_back(Pending{key, generation, ticket, stream, sequence, options,
+                                            context, s.custom, s.dj, in_ptr, out_ptr, frames, in_len, out_len});
+                    } else {
+                        // Keep outstanding identities; losing one could make a reused id ambiguous.
+                        invalidate(s);
+                    }
+                }
+            }
         }
     }
     const HRESULT hr = next(h, cmd, total);
-    if (FAILED(hr) && queued) {
-        // Not queued after all (queue full, bad stream): its sound never comes.
+    if (tracked && (kind != kProcess || FAILED(hr))) {
         std::lock_guard<std::mutex> lk(g_st_mu);
-        auto& q = g_pending[h];
-        for (auto it = q.end(); it != q.begin();) {
-            --it;
-            if (it->key == key && it->sequence == sequence && it->out == out_ptr) { q.erase(it); break; }
+        if (epoch != g_hook_epoch) return hr;
+        auto sit = g_streams.find(key);
+        if (sit != g_streams.end()) {
+            Stream& s = sit->second;
+            if (kind != kProcess) {
+                --s.lifecycle_calls;
+                invalidate(s);
+                if (kind == kDeactivate && !s.lifecycle_calls && hr == S_OK)
+                    g_streams.erase(sit);
+            } else if (s.generation == generation) {
+                // A rejected packet must not become part of the fingerprint history.
+                invalidate(s);
+            }
+        }
+        if (FAILED(hr) && ticket) {
+            auto pit = g_pending.find(h);
+            if (pit != g_pending.end()) {
+                auto& q = pit->second;
+                for (auto it = q.begin(); it != q.end(); ++it) {
+                    if (it->ticket == ticket) { q.erase(it); break; }
+                }
+                if (q.empty()) g_pending.erase(pit);
+            }
         }
     }
     return hr;
@@ -424,30 +478,64 @@ HRESULT hooked_enqueue(void* h, const uint8_t* cmd, uint32_t* total)
 HRESULT hooked_dequeue(void* h, uint8_t* result)
 {
     const DequeueFn next = g_dq_next.load();
+    const uint64_t epoch = g_hook_epoch.load();
+    const bool on = g_on.load();
     const HRESULT hr = next(h, result);
-    if (hr != S_OK || !result || !g_on.load()) return hr;
-    uint8_t id[12];
-    if (!seh_copy(id, result, sizeof id)) return hr;
-    uint32_t kind, stream, sequence;
-    memcpy(&kind, id, 4);
-    memcpy(&stream, id + 4, 4);
-    memcpy(&sequence, id + 8, 4);
-    if (kind != kProcess) return hr;
+    if (hr != S_OK || !result || !on || !g_on.load()) return hr;
+    // Packed Vodka ApuResult: 24-byte id, state, state_data, usec, HRESULT,
+    // actual frames/length/output, pitch, input length/input.
+    uint8_t r[80];
+    if (!seh_copy(r, result, sizeof r)) return hr;
+    uint32_t kind, stream, sequence, options, frames, out_len, in_len;
+    uint64_t context;
+    uintptr_t out, in;
+    HRESULT error;
+    memcpy(&kind, r, 4);
+    memcpy(&stream, r + 4, 4);
+    memcpy(&sequence, r + 8, 4);
+    memcpy(&options, r + 12, 4);
+    memcpy(&context, r + 16, 8);
+    memcpy(&error, r + 44, 4);
+    memcpy(&frames, r + 48, 4);
+    memcpy(&out_len, r + 52, 4);
+    memcpy(&out, r + 56, 8);
+    memcpy(&in_len, r + 68, 4);
+    memcpy(&in, r + 72, 8);
 
     std::lock_guard<std::mutex> lk(g_st_mu);
+    if (!g_on.load() || epoch != g_hook_epoch.load()) return hr;
+    if (error != S_OK && (kind == kProcess || kind == kActivate || kind == kDeactivate || kind == kReset)) {
+        auto sit = g_streams.find(stream_key(h, stream));
+        if (sit != g_streams.end()) invalidate(sit->second);
+    }
+    if (kind != kProcess) return hr;
     auto pit = g_pending.find(h);
     if (pit == g_pending.end() || pit->second.empty()) return hr;
     auto& q = pit->second;
-    // Results come in the order commands were queued; match the stream and its command's number.
+    // Do not infer queue order from hook entry order. Match the complete echoed id.
     auto found = q.end();
-    for (auto it = q.begin(); it != q.end(); ++it)
-        if (it->stream == stream && it->sequence == sequence) { found = it; break; }
+    bool ambiguous = false;
+    for (auto it = q.begin(); it != q.end(); ++it) {
+        if (it->stream == stream && it->sequence == sequence && it->options == options && it->context == context) {
+            if (found != q.end()) ambiguous = true;
+            else found = it;
+        }
+    }
     if (found == q.end()) {
         ++g_unmatched;
         return hr;
     }
-    apply(*found);
+    if (ambiguous) {
+        auto sit = g_streams.find(found->key);
+        if (sit != g_streams.end()) invalidate(sit->second);
+    } else if (error == S_OK && out && out == found->out && in == found->in &&
+               in_len == found->in_len && frames && frames <= 5760 && frames <= found->frames &&
+               out_len <= found->out_len &&
+               (out_len == frames * 4u || out_len == frames * 8u)) {
+        apply(*found, frames, out_len);
+    }
     q.erase(found);
+    if (q.empty()) g_pending.erase(pit);
     return hr;
 }
 
@@ -489,7 +577,10 @@ bool game_audio_install(LogFn log, const std::wstring& index_path)
         log("game-sound: fingerprint index %ls missing or unreadable", index_path.c_str());
         return false;
     }
-    g_work.assign(3 * 2, 0.0f);
+    {
+        std::lock_guard<std::mutex> lk(g_producer_mu);
+        g_work.assign(3 * 2, 0.0f);
+    }
     g_next = reinterpret_cast<EnqueueFn>(*slot);
     void* old = nullptr;
     if (!patch(slot, reinterpret_cast<void*>(&hooked_enqueue), &old)) {
@@ -539,6 +630,9 @@ void game_audio_uninstall()
     g_on = false;
     {
         std::lock_guard<std::mutex> lk(g_st_mu);
+        ++g_hook_epoch;
+        g_streams.clear();
+        g_pending.clear();
         if (g_match_file) { std::fclose(g_match_file); g_match_file = nullptr; }
     }
     if (g_slot) {
@@ -574,13 +668,13 @@ void game_feed_set_boost_db(float db) { g_feed_boost = std::pow(10.0f, std::clam
 // bent every sample above 0.8 instead: with +6 dB that squashed loud songs' bass up to 30% of the time,
 // which sounded "bass boosted".) Same gain on both channels, so the stereo picture stays put.
 constexpr float kCeiling = 0.95f;
-float g_lim_gain = 1.0f;                                   // under g_ring_mu
+float g_lim_gain = 1.0f;                                   // under g_producer_mu
 const float kLimRelease = 1.0f - std::exp(-1.0f / (0.25f * 48000.0f));
 
 void game_feed_push(const int16_t* in, size_t frames, unsigned rate, float gain)
 {
     if (!g_on.load() || !rate || !frames) return;
-    std::lock_guard<std::mutex> lk(g_ring_mu);
+    std::lock_guard<std::mutex> producer(g_producer_mu);
     if (rate != g_in_rate) {
         g_in_rate = rate;
         g_in_pos = 1.0;
@@ -593,11 +687,11 @@ void game_feed_push(const int16_t* in, size_t frames, unsigned rate, float gain)
     for (size_t i = 0; i < frames * 2; ++i) g_work[old * 2 + i] = in[i] * k;
     const size_t total = g_work.size() / 2;
     const double step = (double)rate / kRate;
+    g_staged.clear();
     // Cubic (Catmull-Rom) resampling to 48 kHz.
     while (g_in_pos + 2.0 < (double)total) {
         const size_t i = (size_t)g_in_pos;
         const float t = (float)(g_in_pos - (double)i);
-        const size_t w = (size_t)(g_written % kRing) * 2;
         float out[2];
         for (int c = 0; c < 2; ++c) {
             const float y0 = g_work[(i - 1) * 2 + c], y1 = g_work[i * 2 + c], y2 = g_work[(i + 1) * 2 + c],
@@ -610,14 +704,29 @@ void game_feed_push(const int16_t* in, size_t frames, unsigned rate, float gain)
         const float peak = (std::max)(std::fabs(out[0]), std::fabs(out[1]));
         const float want = peak > kCeiling ? kCeiling / peak : 1.0f;
         g_lim_gain = want < g_lim_gain ? want : g_lim_gain + (want - g_lim_gain) * kLimRelease;
-        for (int c = 0; c < 2; ++c) g_ring[w + c] = std::clamp(out[c] * g_lim_gain, -1.0f, 1.0f);
-        ++g_written;
+        for (int c = 0; c < 2; ++c) g_staged.push_back(std::clamp(out[c] * g_lim_gain, -1.0f, 1.0f));
         g_in_pos += step;
     }
     // Keep the last 3 input frames for the next call.
     const size_t keep_from = total - 3;
     g_work.erase(g_work.begin(), g_work.begin() + keep_from * 2);
     g_in_pos -= (double)keep_from;
+
+    // Publish the whole batch atomically to readers, with at most two copies.
+    // For oversized batches retain the same tail as the old circular writes.
+    const size_t produced = g_staged.size() / 2;
+    if (produced) {
+        const size_t kept = (std::min)(produced, kRing);
+        const size_t skip = produced - kept;
+        const float* src = g_staged.data() + skip * 2;
+        std::lock_guard<std::mutex> ring(g_ring_mu);
+        const size_t start = (size_t)((g_written + skip) % kRing);
+        const size_t first = (std::min)(kept, kRing - start);
+        memcpy(g_ring.data() + start * 2, src, first * 2 * sizeof(float));
+        if (first < kept)
+            memcpy(g_ring.data(), src + first * 2, (kept - first) * 2 * sizeof(float));
+        g_written += produced;
+    }
 }
 
 void game_audio_set_custom_playing(bool on) { g_custom_playing = on; }
@@ -632,6 +741,8 @@ void game_feed_set_live(bool on)
 
 void game_feed_flush()
 {
+    // Wait for an in-flight batch to publish before recording the skip point.
+    std::lock_guard<std::mutex> producer(g_producer_mu);
     std::lock_guard<std::mutex> lk(g_ring_mu);
     g_flush_at = g_written;
     g_quiet_until = GetTickCount64() + 4000;
