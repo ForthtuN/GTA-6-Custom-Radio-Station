@@ -49,6 +49,7 @@
 #include <algorithm>
 #include <bitset>
 #include <cmath>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -67,11 +68,17 @@ namespace {
 
 namespace N = vise::natives;
 
-// ---- logging (thread-safe; worker thread lines are forwarded to vise.log from the tick) ------
+// ---- logging (file writer thread; host callbacks stay on init/tick/shutdown) -----------------
 vise::Host g_host(nullptr);
 std::mutex g_log_mx;
+std::condition_variable g_log_cv;
 std::deque<std::string> g_log_queue;
-FILE* g_log_file = nullptr;
+struct FileLogLine { SYSTEMTIME time; std::string text; };
+std::deque<FileLogLine> g_file_queue;
+constexpr size_t kHostLogLimit = 256, kFileLogLimit = 1024;
+uint64_t g_host_log_dropped = 0, g_file_log_dropped = 0;
+bool g_log_accepting = false, g_file_log_active = false;
+std::thread g_log_writer;
 
 // Keep one previous run for reports collected after a restart. An empty
 // startup must not displace the last useful log. Never truncate on error.
@@ -88,6 +95,56 @@ FILE* start_radio_log(const std::wstring& dir)
     return _wfopen(current.c_str(),L"a");
 }
 
+void write_radio_log(FILE* file)
+{
+    std::deque<FileLogLine> batch;
+    for (;;) {
+        uint64_t dropped = 0;
+        {
+            std::unique_lock<std::mutex> lk(g_log_mx);
+            g_log_cv.wait(lk, [] { return !g_log_accepting || !g_file_queue.empty() || g_file_log_dropped; });
+            if (!g_log_accepting && g_file_queue.empty() && !g_file_log_dropped) break;
+            batch.swap(g_file_queue);
+            dropped = g_file_log_dropped;
+            g_file_log_dropped = 0;
+        }
+        for (const auto& line : batch)
+            std::fprintf(file, "[%02d:%02d:%02d] %s\n", line.time.wHour, line.time.wMinute, line.time.wSecond, line.text.c_str());
+        batch.clear();
+        if (dropped) {
+            SYSTEMTIME t;
+            GetLocalTime(&t);
+            std::fprintf(file, "[%02d:%02d:%02d] custom-radio: file log queue full; dropped %llu lines\n",
+                         t.wHour, t.wMinute, t.wSecond, static_cast<unsigned long long>(dropped));
+        }
+        std::fflush(file);
+    }
+    std::fclose(file);
+}
+
+void start_logging(const std::wstring& dir)
+{
+    FILE* file = start_radio_log(dir);
+    {
+        std::lock_guard<std::mutex> lk(g_log_mx);
+        g_log_accepting = true;
+        g_file_log_active = file != nullptr;
+    }
+    if (file) {
+        try { g_log_writer = std::thread(write_radio_log, file); }
+        catch (...) {
+            {
+                std::lock_guard<std::mutex> lk(g_log_mx);
+                g_file_log_active = false;
+                g_file_queue.clear();
+                g_file_log_dropped = 0;
+            }
+            std::fclose(file);
+            g_host.log(VISE_LOG_INFO, "custom-radio: radio.log writer could not start; host logging only");
+        }
+    }
+}
+
 void logf(const char* fmt, ...)
 {
     char buf[512];
@@ -95,24 +152,46 @@ void logf(const char* fmt, ...)
     va_start(ap, fmt);
     std::vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    std::lock_guard<std::mutex> lk(g_log_mx);
-    if (g_log_file) {
-        SYSTEMTIME t;
-        GetLocalTime(&t);
-        std::fprintf(g_log_file, "[%02d:%02d:%02d] %s\n", t.wHour, t.wMinute, t.wSecond, buf);
-        std::fflush(g_log_file);
+    {
+        std::lock_guard<std::mutex> lk(g_log_mx);
+        if (!g_log_accepting) return;
+        if (g_file_log_active) {
+            if (g_file_queue.size() < kFileLogLimit) {
+                SYSTEMTIME t;
+                GetLocalTime(&t);
+                g_file_queue.push_back({t, buf});
+            } else ++g_file_log_dropped;
+            g_log_cv.notify_one();
+        }
+        if (g_log_queue.size() < kHostLogLimit) g_log_queue.emplace_back(buf);
+        else ++g_host_log_dropped;
     }
-    if (g_log_queue.size() < 256) g_log_queue.emplace_back(buf);
 }
 
 void flush_log_to_host()
 {
     std::deque<std::string> q;
+    uint64_t dropped = 0;
     {
         std::lock_guard<std::mutex> lk(g_log_mx);
         q.swap(g_log_queue);
+        dropped = g_host_log_dropped;
+        g_host_log_dropped = 0;
     }
     for (auto& s : q) g_host.log(VISE_LOG_INFO, s);
+    if (dropped) g_host.log(VISE_LOG_INFO, "custom-radio: host log queue full; dropped " + std::to_string(dropped) + " lines");
+}
+
+void stop_logging()
+{
+    {
+        std::lock_guard<std::mutex> lk(g_log_mx);
+        g_log_accepting = false;
+        g_file_log_active = false;
+    }
+    g_log_cv.notify_one();
+    if (g_log_writer.joinable()) g_log_writer.join();
+    flush_log_to_host();
 }
 
 // ---- config ------------------------------------------------------------------------------
@@ -2621,7 +2700,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     CreateDirectoryW((dir + L"\\music").c_str(), nullptr);
     write_text_if_missing(dir + L"\\radio.ini", kDefaultIni);
     add_missing_ini_keys(dir + L"\\radio.ini");
-    g_log_file = start_radio_log(dir);
+    start_logging(dir);
     logf("custom-radio: session started");
 
     if (migrated) logf("custom-radio: moved your settings and music from plugins\\gta6-fm to plugins\\gta6-custom-radio");
@@ -2855,7 +2934,6 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     if (g_engine_started) g_engine.stop();
     fm::spotify_stop(); // also releases capture before returning
     g_engine_started = false;
-    flush_log_to_host();
-    if (g_log_file) { fclose(g_log_file); g_log_file = nullptr; }
+    stop_logging();
     g_host = vise::Host(nullptr);
 }
