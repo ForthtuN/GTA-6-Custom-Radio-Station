@@ -300,6 +300,72 @@ bool no_output_avoids_reader_lock() {
     CHECK(completed && g_written == before);
     return true;
 }
+bool adaptive_refill_recovery() {
+    Fixture f;
+    reset_feed();
+    g_custom_playing = true;
+    Stream normal{};
+    Audio out{};
+    {
+        std::lock_guard<std::mutex> ring(g_ring_mu);
+        g_written = kLead + 10;
+    }
+    fill(normal, out.data(), 4, 2);
+    CHECK(normal.cursor == 14 && !normal.refill && normal.recovery_lead == 0);
+
+    Stream s{};
+    s.cursor_set = true;
+    s.cursor = 0;
+    {
+        std::lock_guard<std::mutex> ring(g_ring_mu);
+        g_written = 2; // Two frames remain when the game requests four.
+    }
+    fill(s, out.data(), 4, 2);
+    CHECK(s.refill && s.cursor == 2 && s.recovery_lead == kRecoveryLead);
+
+    // Do not restart at the old 175 ms half-lead threshold: wait for the full recovery target.
+    {
+        std::lock_guard<std::mutex> ring(g_ring_mu);
+        g_written = s.cursor + s.recovery_lead - 1;
+    }
+    fill(s, out.data(), 4, 2);
+    CHECK(s.refill && s.cursor == 2);
+    {
+        std::lock_guard<std::mutex> ring(g_ring_mu);
+        ++g_written;
+    }
+    fill(s, out.data(), 4, 2);
+    CHECK(!s.refill && s.cursor == 6);
+
+    // A second underrun grows the cushion, but never beyond the safe 2 s ring age.
+    {
+        std::lock_guard<std::mutex> ring(g_ring_mu);
+        g_written = s.cursor + 1;
+    }
+    fill(s, out.data(), 4, 2);
+    const uint64_t grown = kRecoveryLead + kRecoveryLead / 2;
+    CHECK(s.refill && s.recovery_lead == grown);
+    for (int i = 0; i < 8; ++i) note_underrun(s, kLead);
+    CHECK(s.recovery_lead == kMaxRecoveryLead);
+
+    // Sustained clean playback gently returns the policy to the low-latency normal lead.
+    s.recovery_lead = grown;
+    s.stable_frames = 0;
+    note_stable_playback(s, static_cast<uint32_t>(kStableRecoveryFrames), kLead);
+    CHECK(s.recovery_lead == (std::max)(kLead, grown * 3 / 4));
+    for (int i = 0; i < 8; ++i)
+        note_stable_playback(s, static_cast<uint32_t>(kStableRecoveryFrames), kLead);
+    CHECK(s.recovery_lead == 0 && s.stable_frames == 0);
+
+    // Live sources retain their 800 ms normal cushion after a recovery as well.
+    s.recovery_lead = 0;
+    note_underrun(s, kLeadLive);
+    CHECK(s.recovery_lead == kLeadLive);
+    note_stable_playback(s, static_cast<uint32_t>(kStableRecoveryFrames), kLeadLive);
+    CHECK(s.recovery_lead == 0);
+    g_custom_playing = false;
+    return true;
+}
 }
 
 int main() {
@@ -319,5 +385,6 @@ int main() {
     }
     run("bit-exact ring DSP, wrap, oversized batch and flush", feed_reference());
     run("zero-output producer avoids reader lock", no_output_avoids_reader_lock());
+    run("adaptive underrun refill, bounded growth and stable decay", adaptive_refill_recovery());
     return failures ? 1 : 0;
 }

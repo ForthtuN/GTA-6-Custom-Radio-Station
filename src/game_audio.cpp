@@ -33,6 +33,11 @@ constexpr unsigned kRate = 48000;                  // the game's decode rate
 constexpr size_t kRing = kRate * 4;                // 4 s of your music, stereo
 constexpr uint64_t kLead = kRate * 35 / 100;       // a new stream starts this far behind the newest sample
 constexpr uint64_t kTooOld = kRate * 2;            // a stream further behind than this jumps forward
+// Keep normal playback responsive. Only after a real underrun do we build a larger cushion;
+// repeated underruns grow it, while sustained clean playback slowly returns to kLead.
+constexpr uint64_t kRecoveryLead = kRate * 45 / 100;
+constexpr uint64_t kMaxRecoveryLead = kRate * 2;
+constexpr uint64_t kStableRecoveryFrames = kRate * 30;
 // Spotify through the game comes in live, exactly as fast as it plays, while the game decodes ahead of
 // what you hear: a live source starts further behind so the game never reads past the newest sample.
 constexpr uint64_t kLeadLive = kRate * 80 / 100;
@@ -187,6 +192,8 @@ struct Stream {
     bool ever_item = false;
     uint64_t short_frames = 0;       // frames in a row the music ran out (nothing new to play)
     bool refill = false;             // ran out: silent until some music is buffered again
+    uint64_t recovery_lead = 0;      // adaptive refill target; zero means normal lead
+    uint64_t stable_frames = 0;      // clean playback toward reducing the recovery target
 };
 unsigned long long g_refill_note_ms = 0;
 unsigned g_refills = 0;
@@ -198,6 +205,31 @@ std::atomic<unsigned long long> g_last_heard{0};
 std::atomic<long long> g_replaced{0}, g_missed{0};
 
 uint64_t stream_key(void* h, uint32_t stream) { return (uint64_t)(uintptr_t)h * 0x9E3779B97F4A7C15ull ^ stream; }
+
+void note_underrun(Stream& s, uint64_t normal_lead)
+{
+    s.stable_frames = 0;
+    const uint64_t first = (std::max)(kRecoveryLead, normal_lead);
+    if (s.recovery_lead < first) {
+        s.recovery_lead = first;
+    } else {
+        s.recovery_lead = (std::min)(kMaxRecoveryLead, s.recovery_lead + s.recovery_lead / 2);
+    }
+}
+
+void note_stable_playback(Stream& s, uint32_t frames, uint64_t normal_lead)
+{
+    if (s.recovery_lead <= normal_lead) {
+        s.recovery_lead = 0;
+        s.stable_frames = 0;
+        return;
+    }
+    s.stable_frames += frames;
+    if (s.stable_frames >= kStableRecoveryFrames) {
+        s.stable_frames %= kStableRecoveryFrames;
+        s.recovery_lead = (std::max)(normal_lead, s.recovery_lead * 3 / 4);
+    }
+}
 
 // Lose the classification, not the count of lifecycle calls already in flight.
 void invalidate(Stream& s)
@@ -233,9 +265,11 @@ void fill(Stream& s, float* out, uint32_t frames, uint32_t ch)
             s.refill = false;
         }
         if (s.cursor < g_flush_at) s.cursor = g_flush_at;   // skipped: the old audio is not played out
-        // After running out: stay silent until half the lead is buffered again. Reading each bit the moment
-        // it arrived kept the stream at the very edge, so it ran out again and again: heard as crackling.
-        if (s.refill && w - s.cursor >= lead / 2) s.refill = false;
+        // After running out, wait for a real cushion before resuming. Half the normal lead (175 ms)
+        // repeatedly restarted at the edge and caused another underrun almost immediately. The
+        // adaptive target changes only after an underrun; normal playback still starts at kLead.
+        const uint64_t refill_lead = (std::max)(lead, s.recovery_lead);
+        if (s.refill && w - s.cursor >= refill_lead) s.refill = false;
         uint32_t i = 0;
         for (; !s.refill && i < frames && s.cursor < w; ++i, ++s.cursor) {
             const size_t k = (size_t)(s.cursor % kRing) * 2;
@@ -246,11 +280,13 @@ void fill(Stream& s, float* out, uint32_t frames, uint32_t ch)
         if (i < frames && g_custom_playing.load()) {
             if (!s.refill) {
                 s.refill = true;
+                note_underrun(s, lead);
                 ++g_refills;
                 if (g_log && GetTickCount64() > g_quiet_until.load() && GetTickCount64() - g_refill_note_ms > 60000) {
                     g_refill_note_ms = GetTickCount64();
-                    g_log("game-sound: Custom's sound ran short (%u time(s) so far)%s; a short gap while it buffers",
-                          g_refills, g_live.load() ? " on a live source" : "");
+                    g_log("game-sound: Custom's sound ran short (%u time(s) so far)%s; refilling %.0f ms",
+                          g_refills, g_live.load() ? " on a live source" : "",
+                          s.recovery_lead / (double)kRate * 1000.0);
                 }
             }
             s.short_frames += frames - i;
@@ -259,6 +295,7 @@ void fill(Stream& s, float* out, uint32_t frames, uint32_t ch)
                 g_log("game-sound: Custom's sound ran out for %.1f s (the player fell behind)", s.short_frames / (double)kRate);
             s.short_frames = 0;
         }
+        if (i == frames && !s.refill) note_stable_playback(s, frames, lead);
     }
     seh_copy(out, tmp.data(), tmp.size() * sizeof(float));
 }
@@ -736,7 +773,11 @@ void game_feed_set_live(bool on)
     if (g_live.exchange(on) == on) return;
     // Switched between a live source and the others: streams take their place again at the new lead.
     std::lock_guard<std::mutex> lk(g_st_mu);
-    for (auto& kv : g_streams) kv.second.cursor_set = false;
+    for (auto& kv : g_streams) {
+        kv.second.cursor_set = false;
+        kv.second.recovery_lead = 0;
+        kv.second.stable_frames = 0;
+    }
 }
 
 void game_feed_flush()
