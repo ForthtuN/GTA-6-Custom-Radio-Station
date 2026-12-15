@@ -34,6 +34,67 @@ static std::string get(const fs::path &p) {
 #include "menu_focus_live_checks.inc"
 #include "menu_pause_checks.inc"
 #include "menu_native_checks.inc"
+static int check_async_logging(const fs::path& root) {
+    fs::create_directories(root);
+    const auto current = root / L"radio.log", previous = root / L"radio.log.1";
+    put(current, "previous session\n");
+    struct Guard { ~Guard() { stop_logging(); } } guard;
+    start_logging(root.wstring());
+    REQUIRE(g_log_writer.joinable());
+    constexpr int producers = 4, per_producer = 100;
+    {
+        // jthread joins even if constructing a later producer throws.
+        std::vector<std::jthread> threads;
+        for (int p = 0; p < producers; ++p)
+            threads.emplace_back([p] {
+                for (int i = 0; i < per_producer; ++i) logf("producer %d line %d", p, i);
+            });
+    }
+    // No tick has drained the host queue: overflow is deterministic, independent of disk speed.
+    {
+        std::lock_guard<std::mutex> lk(g_log_mx);
+        REQUIRE(g_log_queue.size() == kHostLogLimit);
+        REQUIRE(g_host_log_dropped == producers * per_producer - kHostLogLimit);
+    }
+    stop_logging();
+    REQUIRE(!g_log_writer.joinable());
+    REQUIRE(get(previous) == "previous session\n");
+    const auto contents = get(current);
+    std::ifstream in(current);
+    std::string line;
+    int next[producers] = {};
+    while (std::getline(in, line)) {
+        REQUIRE(line.size() >= 11 && line[0] == '[' && line[3] == ':' && line[6] == ':' && line[9] == ']' && line[10] == ' ');
+        int p = -1, i = -1;
+        REQUIRE(std::sscanf(line.c_str() + 11, "producer %d line %d", &p, &i) == 2);
+        REQUIRE(p >= 0 && p < producers && i == next[p]++);
+    }
+    in.close();
+    for (int n : next) REQUIRE(n == per_producer);
+    logf("after stop must be ignored");
+    REQUIRE(get(current) == contents);
+    {
+        std::lock_guard<std::mutex> lk(g_log_mx);
+        REQUIRE(g_log_queue.empty() && g_file_queue.empty());
+        REQUIRE(!g_host_log_dropped && !g_file_log_dropped);
+    }
+    start_logging(root.wstring());
+    logf("restart marker");
+    stop_logging();
+    REQUIRE(get(previous) == contents);
+    REQUIRE(get(current).find("restart marker") != std::string::npos);
+    // An unavailable file must not prevent host queueing or shutdown.
+    start_logging((root / L"missing parent" / L"missing child").wstring());
+    logf("host only marker");
+    {
+        std::lock_guard<std::mutex> lk(g_log_mx);
+        REQUIRE(!g_file_log_active && g_log_queue.size() == 1 && g_file_queue.empty());
+    }
+    stop_logging();
+    REQUIRE(!g_log_writer.joinable());
+    std::cout << "PASS async radio log: rotation, parallel producers, FIFO, host overflow, drain, restart and unavailable file.\n";
+    return 0;
+}
 static int check_volume_saves(const fs::path& root) {
     // The second '=' is the binding itself, not an empty value or a second delimiter.
     const auto defaults = parse_config(kDefaultIni);
@@ -160,6 +221,7 @@ int wmain(int argc, wchar_t **argv) {
     fs::path root = fs::path(argv[1]) / L"Music folder test \u0416";
     REQUIRE(!fs::exists(root));
     fs::create_directories(root / L"music");
+    REQUIRE(check_async_logging(root / L"async log") == 0);
     {
         const auto current=root/L"radio.log", previous=root/L"radio.log.1";
         const auto read=[](const fs::path& p){
