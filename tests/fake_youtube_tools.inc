@@ -20,6 +20,9 @@ inline std::wstring cache_marker(const std::wstring& id) {
 inline std::wstring grandchild_marker(const std::wstring& id) {
     return marker(L"grandchild_", id);
 }
+inline std::wstring grandchild_job_marker(const std::wstring& id) {
+    return L"grandchild-in-job_" + id + L".txt";
+}
 struct H {
     HANDLE h = nullptr;
     ~H() { if (h) CloseHandle(h); }
@@ -71,6 +74,13 @@ inline bool pcm() {
 inline int dispatch(int argc, wchar_t** argv) {
     if (argc == 3 && std::wstring(argv[1]) == L"--cache-grandchild") {
         const std::wstring id = argv[2];
+        BOOL in_job = FALSE;
+        if (!IsProcessInJob(GetCurrentProcess(), nullptr, &in_job)) return 9;
+        {
+            std::ofstream marker(grandchild_job_marker(id));
+            marker << (in_job ? 1 : 0) << '\n';
+            if (!marker) return 9;
+        }
         if (!write_pid(grandchild_marker(id), GetCurrentProcessId())) return 10;
         if (id == wid && !write_pid(L"grandchild.pid", GetCurrentProcessId())) return 10;
         Sleep(15000); // safety bound if job cleanup is broken
@@ -90,7 +100,7 @@ inline int dispatch(int argc, wchar_t** argv) {
             if (!pid) return 13;
             H process;
             process.h = OpenProcess(SYNCHRONIZE, FALSE, pid);
-            if (process.h && WaitForSingleObject(process.h, 0) != WAIT_OBJECT_0) {
+            if (process.h && WaitForSingleObject(process.h, 250) != WAIT_OBJECT_0) {
                 std::ofstream(L"overlap.flag").put('x');
                 return 14;
             }
@@ -106,7 +116,7 @@ inline int dispatch(int argc, wchar_t** argv) {
                     const DWORD pid = read_pid(file);
                     H process;
                     process.h = pid ? OpenProcess(SYNCHRONIZE, FALSE, pid) : nullptr;
-                    if (!process.h || WaitForSingleObject(process.h, 0) != WAIT_OBJECT_0) {
+                    if (!process.h || WaitForSingleObject(process.h, 250) != WAIT_OBJECT_0) {
                         std::ofstream(L"overlap.flag").put('x');
                         return 20;
                     }
@@ -120,7 +130,7 @@ inline int dispatch(int argc, wchar_t** argv) {
             if (previous) {
                 H process;
                 process.h = OpenProcess(SYNCHRONIZE, FALSE, previous);
-                if (!process.h || WaitForSingleObject(process.h, 0) != WAIT_OBJECT_0) {
+                if (!process.h || WaitForSingleObject(process.h, 250) != WAIT_OBJECT_0) {
                     std::ofstream(L"overlap.flag").put('x');
                     return 18;
                 }
@@ -144,7 +154,7 @@ inline int dispatch(int argc, wchar_t** argv) {
                 const DWORD pid = read_pid(file);
                 H process;
                 process.h = pid ? OpenProcess(SYNCHRONIZE, FALSE, pid) : nullptr;
-                if (!process.h || WaitForSingleObject(process.h, 0) != WAIT_OBJECT_0) {
+                if (!process.h || WaitForSingleObject(process.h, 250) != WAIT_OBJECT_0) {
                     std::ofstream(L"overlap.flag").put('x');
                     return 20;
                 }
@@ -183,6 +193,7 @@ inline int dispatch(int argc, wchar_t** argv) {
 struct Fixture {
     fs::path root, tools;
     bool started = false;
+    bool runner_in_any_job = false;
     ~Fixture() {
         if (started) fm::yt_stop();
         std::error_code ec;
@@ -194,6 +205,9 @@ struct Fixture {
         tools = root / L"tools";
         std::error_code ec;
         if (!fs::create_directories(tools, ec) || ec) return false;
+        BOOL runner_in_job = FALSE;
+        if (!IsProcessInJob(GetCurrentProcess(), nullptr, &runner_in_job)) return false;
+        runner_in_any_job = runner_in_job != FALSE;
         for (auto name : {L"yt-dlp.exe", L"ffmpeg.exe", L"deno.exe"})
             if (!fs::copy_file(executable(), tools / name, ec) || ec) return false;
         fm::yt_start(log, {root.wstring(), false, false, 16}, {}, {});
@@ -220,5 +234,11 @@ struct Fixture {
     DWORD cache_pid(const std::wstring& id) const { return read_pid(tools / cache_marker(id)); }
     DWORD grandchild_pid(const std::wstring& id) const { return read_pid(tools / grandchild_marker(id)); }
     DWORD stream_pid(const std::wstring& id) const { return read_pid(tools / stream_marker(id)); }
+    bool grandchild_in_job(const std::wstring& id) const {
+        std::ifstream marker(tools / grandchild_job_marker(id));
+        int in_job = 0;
+        return bool(marker >> in_job) && in_job == 1;
+    }
+    bool runner_in_job() const { return runner_in_any_job; }
 };
 }

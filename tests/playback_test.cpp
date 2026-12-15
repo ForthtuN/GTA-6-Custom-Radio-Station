@@ -307,7 +307,7 @@ bool queued_cache_promotion(const fs::path& root) {
             tools.grandchild_pid(L"NextVid0001") != 0;
     }));
     CHECK(WaitForSingleObject(old_process.h, 0) == WAIT_OBJECT_0);
-    CHECK(WaitForSingleObject(old_child.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(old_child.h, 250) == WAIT_OBJECT_0);
     CHECK(WaitForSingleObject(next_process.h = OpenProcess(SYNCHRONIZE, FALSE,
           tools.cache_pid(L"NextVid0001")), 0) == WAIT_TIMEOUT);
     CHECK(WaitForSingleObject(next_child.h = OpenProcess(SYNCHRONIZE, FALSE,
@@ -370,7 +370,7 @@ bool queued_station_change_cancels(const fs::path& root, const std::vector<std::
     // The real worker has switched back to local playback while the selected
     // YouTube source was waiting on its queued cache reservation.
     CHECK(WaitForSingleObject(old_process.h, 0) == WAIT_OBJECT_0);
-    CHECK(WaitForSingleObject(old_child.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(old_child.h, 250) == WAIT_OBJECT_0);
     CHECK(tools.stream_pid(L"NextVid0001") == 0);
     CHECK(!fs::exists(tools.tools / L"overlap.flag"));
     return true;
@@ -461,6 +461,15 @@ bool queued_handoff_deadline_fails_closed(const fs::path& root) {
     CHECK(tools.start(root, old_id));
     fake_youtube::H old_process, old_child;
     CHECK(tools.active_tree(old_id, old_process, old_child));
+    if (tools.runner_in_job()) {
+        std::cout << "[job diagnostic] test runner is already in an outer job; "
+                     "grandchild IsProcessInJob result is inconclusive\n";
+    } else {
+        const bool child_in_job = tools.grandchild_in_job(L"OldVid00001");
+        std::cout << "[job diagnostic] test runner in any job=0, cache grandchild in any job="
+                  << (child_in_job ? 1 : 0) << '\n';
+        CHECK(child_in_job);
+    }
     fm::yt_prefetch({filler_id});
     fm::yt_prefetch({next_id});
     fm::YtSource source(next_id, "https://www.youtube.com/watch?v=" + std::string(next_id), true, 12);
@@ -476,7 +485,9 @@ bool queued_handoff_deadline_fails_closed(const fs::path& root) {
     std::ofstream(tools.tools / fake_youtube::finish_flag(L"OldVid00001")).put('x');
     CHECK(fake_youtube::until([&] { return !fm::yt_cache_active(old_id); }));
     CHECK(WaitForSingleObject(old_process.h, 0) == WAIT_OBJECT_0);
-    CHECK(WaitForSingleObject(old_child.h, 0) == WAIT_OBJECT_0);
+    // TerminateJobObject can reduce ActiveProcesses to zero before Windows
+    // finishes signaling retained descendant process handles.
+    CHECK(WaitForSingleObject(old_child.h, 250) == WAIT_OBJECT_0);
     Sleep(100);
     CHECK(tools.cache_pid(L"NextVid0001") == 0);
     CHECK(tools.stream_pid(L"NextVid0001") == 0);
@@ -506,7 +517,7 @@ bool queued_cache_grace_falls_back_to_stream(const fs::path& root) {
     target_child.h = OpenProcess(SYNCHRONIZE, FALSE, tools.grandchild_pid(L"ActiveVid01"));
     CHECK(target_process.h && target_child.h);
     CHECK(WaitForSingleObject(old_process.h, 0) == WAIT_OBJECT_0);
-    CHECK(WaitForSingleObject(old_child.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(old_child.h, 250) == WAIT_OBJECT_0);
     CHECK(WaitForSingleObject(target_process.h, 0) == WAIT_TIMEOUT);
     CHECK(WaitForSingleObject(target_child.h, 0) == WAIT_TIMEOUT);
 

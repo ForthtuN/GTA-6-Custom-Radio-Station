@@ -128,6 +128,9 @@ HANDLE start_hidden(const std::wstring& cmd, HANDLE in, HANDLE out, HANDLE err, 
     if ((job && !AssignProcessToJobObject(job, pi.hProcess)) ||
         ResumeThread(pi.hThread) == (DWORD)-1) {
         TerminateProcess(pi.hProcess, 1);
+        // The process is still suspended, so it cannot have spawned descendants.
+        // Confirm this failed launch is gone before releasing its handles.
+        WaitForSingleObject(pi.hProcess, INFINITE);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         return nullptr;
@@ -160,7 +163,7 @@ bool job_empty(HANDLE job)
            info.ActiveProcesses == 0;
 }
 
-// g_mu held. Reap only jobs whose complete process tree has exited.
+// g_mu held. Reap jobs only after Windows reports no associated processes.
 bool retiring_stream_active(const std::string& id)
 {
     bool active = false;
@@ -180,7 +183,10 @@ bool retiring_stream_active(const std::string& id)
 // job handle and ID reserved instead, so neither the cache nor streaming can overlap.
 void retire_stream_job(HANDLE job, const std::string& id)
 {
-    TerminateJobObject(job, 0);
+    const BOOL terminated = TerminateJobObject(job, 0);
+    const DWORD terminate_error = terminated ? ERROR_SUCCESS : GetLastError();
+    if (!terminated)
+        L("youtube: stream process-tree termination failed (%lu)", terminate_error);
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_quit || job_empty(job)) {
         CloseHandle(job);
@@ -190,12 +196,15 @@ void retire_stream_job(HANDLE job, const std::string& id)
     }
 }
 
-// Only successful accounting with zero active processes permits handing the ID over.
-// The cache worker owns this job and waits off the audio thread; global shutdown may
-// abandon the confirmation because no new playback will start.
+// The cache worker owns this job and waits off the audio thread until Windows reports
+// that no process remains associated with the job. Global shutdown may abandon the
+// confirmation because no new playback can start.
 void finish_cache_job(HANDLE job)
 {
-    TerminateJobObject(job, 1);
+    const BOOL terminated = TerminateJobObject(job, 1);
+    const DWORD terminate_error = terminated ? ERROR_SUCCESS : GetLastError();
+    if (!terminated)
+        L("youtube: cache process-tree termination failed (%lu); retaining download reservation", terminate_error);
     bool noted = false;
     const auto t0 = GetTickCount64();
     while (!g_quit) {
@@ -227,16 +236,16 @@ bool run(const std::wstring& cmd, std::string& out, DWORD timeout_ms, DWORD* cod
     }
     HANDLE proc, rd;
     out.clear();
-    if (!spawn(cmd, proc, rd, job.h)) {
-        if (job.h) finish_cache_job(job.h);
-        return false;
-    }
+    // A failed spawn never resumes a process. start_hidden() confirms any created
+    // suspended process is gone before returning, so there is no job tree to retire.
+    if (!spawn(cmd, proc, rd, job.h)) return false;
     const ULONGLONG t0 = GetTickCount64();
     char buf[65536];
     for (;;) {
         if (GetTickCount64() - t0 > timeout_ms || g_quit || (cancel && *cancel)) {
-            if (job.h) TerminateJobObject(job.h, 1);
-            else TerminateProcess(proc, 1);
+            // finish_cache_job owns cache-job termination and waits for zero job
+            // accounting before the cache worker releases the ID reservation.
+            if (!job.h) TerminateProcess(proc, 1);
             break;
         }
         DWORD avail = 0;
@@ -940,7 +949,7 @@ bool PcmProcess::start(const std::string& input, double start_seconds, bool is_p
     cleanup();
     if (!ff) {
         if (is_page) retire_stream_job(job, page_id);
-        else { TerminateJobObject(job, 1); CloseHandle(job); }
+        else CloseHandle(job); // start_hidden confirmed any failed suspended process is gone
         if (downloader) CloseHandle(downloader);
         CloseHandle(out_rd);
         return false;
@@ -1041,7 +1050,6 @@ PcmReadResult PcmProcess::read(int16_t* out, size_t frames, const std::function<
 
 void PcmProcess::stop()
 {
-    if (job_) TerminateJobObject((HANDLE)job_, 0);
     if (proc_) {
         TerminateProcess((HANDLE)proc_, 0);
         // Give the decoder a short chance to release a pinned cache file.
