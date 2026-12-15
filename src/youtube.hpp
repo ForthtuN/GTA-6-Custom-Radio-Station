@@ -6,6 +6,7 @@
 //   ffmpeg  (decodes the audio to PCM for the player)   github.com/yt-dlp/FFmpeg-Builds
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -52,28 +53,38 @@ void yt_prefetch(const std::vector<std::string>& ids);
 // True while the song is being downloaded to the cache, or waits its turn to be.
 bool yt_downloading(const std::string& id);
 
+enum class PcmReadStatus { data, again, eof, failed, cancelled };
+struct PcmReadResult {
+    size_t frames;
+    PcmReadStatus status;
+};
+
 // ffmpeg decoding a cached file, or a YouTube page (yt-dlp downloads it into ffmpeg), to 48 kHz
 // stereo s16 PCM on a pipe. YouTube refuses ffmpeg fetching the audio URL by itself (403).
 class PcmProcess {
 public:
+    PcmProcess() = default;
+    PcmProcess(const PcmProcess&) = delete;
+    PcmProcess& operator=(const PcmProcess&) = delete;
     ~PcmProcess() { stop(); }
     // background: measuring, not playing; runs at the lowest priority so it never holds up the song
     // that plays.
     bool start(const std::string& input, double start_seconds, bool is_page, bool background = false);
-    // False while a download is starting and there is no sound yet (read() would wait for it).
-    bool ready();
-    // Throws away up to `frames` frames that have already arrived, without waiting (counts them off).
-    // False when the sound has ended.
-    bool discard(uint64_t& frames);
-    size_t read(int16_t* out, size_t frames);   // 0 = ended / failed
+    // At most a short polling interval; a temporary lack of PCM is not EOF.
+    PcmReadResult read(int16_t* out, size_t frames, const std::function<bool()>& cancelled);
     void stop();
 
 private:
+    friend struct PcmProcessTestAccess; // offline Windows PCM regression fixture
     void* job_ = nullptr;    // yt-dlp and ffmpeg (and their children): ended together
     void* proc_ = nullptr;   // ffmpeg
+    void* download_ = nullptr; // yt-dlp exit status, for streamed songs
     void* pipe_ = nullptr;
-    unsigned long long started_ms_ = 0;
-    bool has_sound_ = false;
+    unsigned long long empty_since_ = 0;
+    unsigned long long last_read_ms_ = 0;
+    unsigned long long decoder_done_ms_ = 0;
+    unsigned char tail_[4]{};
+    size_t tail_size_ = 0;
 };
 
 } // namespace fm

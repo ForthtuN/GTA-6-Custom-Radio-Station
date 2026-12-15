@@ -93,11 +93,14 @@ struct Source {
     bool title_changed = false;
     // Returns frames written (interleaved s16). 0 = end of source / error.
     virtual size_t read(int16_t* out, size_t frames) = 0;
+    virtual PcmReadResult read_chunk(int16_t* out, size_t frames, const std::function<bool()>& cancelled) {
+        if (cancelled && cancelled()) return {0, PcmReadStatus::cancelled};
+        const size_t n = read(out, frames);
+        return {n, n ? PcmReadStatus::data : PcmReadStatus::eof};
+    }
     // Jump to a PCM frame (local files only). Length in frames, 0 = unknown.
     virtual bool seek(uint64_t) { return false; }
     virtual uint64_t length() { return 0; }
-    // True while the sound hasn't started yet (a YouTube song downloading): don't wait in read().
-    virtual bool waiting() { return false; }
     std::string level_key;      // for evening out loudness (level.hpp); empty = not leveled (streams)
     TrackTags tags;             // a file's tags (ReplayGain values)
     bool has_tags = false;
@@ -212,6 +215,8 @@ struct YtSource : Source {
     unsigned long long await_ms = 0;
     double duration = 0;
     bool ok = false;
+    bool cache_failed = false;
+    bool received = false;
     uint64_t pos = 0;    // frames given out (or skipped) so far
     uint64_t skip = 0;   // frames still to skip (a jump ahead while the song downloads)
     YtSource(std::string vid, std::string in, bool page, double dur, bool bg=false)
@@ -230,14 +235,27 @@ struct YtSource : Source {
             await_ms = GetTickCount64();
         } else {
             ok = proc.start(input, 0, is_page, background);
+            if (!ok) ok = recover_stream(0);
         }
     }
     ~YtSource() override { proc.stop(); yt_pin_cache(id,false); }
     size_t read(int16_t* o, size_t f) override
     {
-        const size_t n = ok && !await ? proc.read(o, f) : 0;
-        pos += n;
-        return n;
+        return read_chunk(o, f, {}).frames;
+    }
+    // A bad cached decoder must not repeatedly reopen the same broken file.
+    bool recover_stream(uint64_t at)
+    {
+        if (background || is_page || cache_failed) return false;
+        cache_failed = true;
+        const std::string page = "https://www.youtube.com/watch?v=" + id;
+        if (!proc.start(page, (double)at / rate, true, background)) return false;
+        input = page;
+        is_page = true;
+        received = false;
+        pos = at;
+        skip = 0;
+        return true;
     }
     bool seek(uint64_t f) override
     {
@@ -247,46 +265,71 @@ struct YtSource : Source {
         }
         // Downloaded meanwhile: jump inside the file (at once).
         std::wstring cached;
-        if (is_page && yt_cached(id, cached)) {
-            input = narrow(cached);
-            is_page = false;
+        if (is_page && !cache_failed && yt_cached(id, cached)) {
+            const std::string file = narrow(cached);
+            if (proc.start(file, (double)f / rate, false, background)) {
+                input = file;
+                is_page = false;
+                received = false;
+                pos = f;
+                skip = 0;
+                return true;
+            }
+            cache_failed = true;
         }
         // Still downloading: a jump ahead skips the sound as it arrives (much faster than starting
         // the download again). A jump back starts it again from there.
         if (is_page && f >= pos) {
             skip = f - pos;
-            pos = f;
             return true;
         }
+        if (!proc.start(input, (double)f / rate, is_page, background)) return false;
         skip = 0;
-        ok = proc.start(input, (double)f / rate, is_page, background);
+        received = false;
         pos = f;
-        return ok;
+        return true;
     }
     uint64_t length() override { return (uint64_t)(duration * rate); }
-    bool waiting() override
+    PcmReadResult read_chunk(int16_t* o, size_t f, const std::function<bool()>& cancelled) override
     {
-        if (!ok) return false;
+        if (cancelled && cancelled()) return {0, PcmReadStatus::cancelled};
+        if (!ok) return {0, PcmReadStatus::failed};
         if (await) {
             std::wstring cached;
             if (yt_cached(id, cached)) {
                 input = narrow(cached);
                 is_page = false;
             } else if (yt_downloading(id) && GetTickCount64() - await_ms < 30000) {
-                return true;
+                return {0, PcmReadStatus::again};
             } else {   // the download stopped (or takes too long): stream it instead
                 input = "https://www.youtube.com/watch?v=" + id;
                 is_page = true;
             }
             await = false;
             ok = proc.start(input, (double)pos / rate, is_page, background);
-            if (!ok) return false;
+            if (!ok) ok = recover_stream(pos);
+            if (!ok) return {0, PcmReadStatus::failed};
         }
         if (skip) {
-            if (!proc.discard(skip)) skip = 0;   // ended: read() says so
-            return skip > 0;
+            // Bound discard work too: each iteration returns to the worker's command loop.
+            int16_t scratch[32768];
+            const auto r = proc.read(scratch, (size_t)std::min<uint64_t>(skip, 16384), cancelled);
+            pos += r.frames;
+            skip -= r.frames;
+            received |= r.frames != 0;
+            if (r.status == PcmReadStatus::failed && !(cancelled && cancelled()) && recover_stream(pos + skip))
+                return {0, PcmReadStatus::again};
+            if (r.status == PcmReadStatus::data || r.status == PcmReadStatus::again)
+                return {0, PcmReadStatus::again};
+            return {0, r.status};
         }
-        return !proc.ready();
+        auto r = proc.read(o, f, cancelled);
+        pos += r.frames;
+        received |= r.frames != 0;
+        if ((r.status == PcmReadStatus::failed || (r.status == PcmReadStatus::eof && !received)) &&
+            !(cancelled && cancelled()) && recover_stream(pos))
+            r.status = PcmReadStatus::again;
+        return r;
     }
 };
 
@@ -755,9 +798,10 @@ bool level_measure_song(const std::string& key, double* lufs, double* peak, cons
     std::vector<int16_t> buf(4096 * 2);
     for (;;) {
         if (stop) return false;
-        const size_t n = s->read(buf.data(), 4096);
-        if (!n) break;
-        m.add(buf.data(), n);
+        const auto r = s->read_chunk(buf.data(), 4096, [&] { return stop.load(); });
+        if (stop || r.status == PcmReadStatus::cancelled || r.status == PcmReadStatus::failed) return false;
+        if (r.frames) m.add(buf.data(), r.frames);
+        if (r.status == PcmReadStatus::eof) break;
     }
     if (m.seconds() < 1.0) return false;
     *lufs = m.integrated();
@@ -1043,6 +1087,10 @@ void RadioEngine::worker()
     };
     int fail_streak = 0;
     int yt_fails = 0;   // YouTube songs in a row that gave no sound
+    bool sent_audio = false;
+    bool pcm_source = false;
+    const char* pcm_buffering = "startup"; // nullptr once audible PCM has arrived
+    unsigned long long pcm_wait_since = 0, pcm_starvation_note = 0, pcm_buffer_note = 0;
 
     unsigned spot_song = 0;
     int spot_media = 0;
@@ -1056,6 +1104,7 @@ void RadioEngine::worker()
         // Spotify plays its own audio: the engine only steers it and reports its song.
         const int gen = station_gen_.load();
         const int st = station_.load();
+        if (!src || gen != src_gen || st != src_station) pcm_wait_since = 0;
         const bool spot = is_spotify(st);
         {
             const auto now = std::chrono::steady_clock::now();
@@ -1124,6 +1173,7 @@ void RadioEngine::worker()
         }
 
         if (!playing_ || GetTickCount64() - hb_ms_.load() > 300) {
+            pcm_wait_since = 0;
             if (was_playing) { out.pause(); paused_since = std::chrono::steady_clock::now(); was_playing = false; }
             // Live streams can't really pause: drop the connection after 3 s and reconnect on resume.
             if (src && is_stream(src_station) &&
@@ -1262,7 +1312,8 @@ void RadioEngine::worker()
                     ++order_pos;
                     ++clock_walk;
                 }
-                for (size_t tries = 0; tries < std::min<size_t>(order.size(), 5) && !src && !quit_; ++tries) {
+                for (size_t tries = 0; tries < std::min<size_t>(order.size(), 5) && !src && !quit_ &&
+                     station_gen_.load() == gen && station_.load() == st; ++tries) {
                     if (order_pos >= order.size()) reshuffle();
                     if (order.empty()) break;
                     cur_pos = order_pos;
@@ -1308,7 +1359,8 @@ void RadioEngine::worker()
             } else {
                 src = open_stream(s.url, log_, &station_gen_, gen);
             }
-            if (!src && !quit_ && (station_gen_.load() != gen || station_.load() != st)) {   // moved on while it loaded
+            if (quit_ || station_gen_.load() != gen || station_.load() != st) {   // moved on while it loaded
+                src.reset();
                 src_gen = -1;
                 continue;
             }
@@ -1331,6 +1383,10 @@ void RadioEngine::worker()
             fail_streak = 0;
             current_song = is_stream(st) ? std::wstring() : song_key(st, cur_pos);
             played = 0;
+            sent_audio = false;
+            pcm_source = dynamic_cast<YtSource*>(src.get()) != nullptr;
+            pcm_buffering = "startup";
+            pcm_wait_since = 0;
             cur_rate_ = src->rate;
             if (clock_skip_s > 0 && !is_stream(st)) {
                 const uint64_t len = src->length();
@@ -1345,6 +1401,7 @@ void RadioEngine::worker()
                 if (clock_walk >= kClockWalk && len_s > 0)   // away for very long: anywhere in this song
                     at = std::uniform_real_distribution<double>(0.0, len_s * 0.85)(rng);
                 if (len_s > 0 && at < len_s && src->seek((uint64_t)(at * src->rate))) {
+                    pcm_buffering = "seek";
                     played = (uint64_t)(at * src->rate);
                     np_pos_ = played;
                 }
@@ -1379,12 +1436,6 @@ void RadioEngine::worker()
             }
         }
 
-        // A YouTube song still starting: check again shortly, so switching station still works at once.
-        if (src->waiting()) {
-            Sleep(20);
-            continue;
-        }
-
         // Radio clock: back after time away: on through the current song, then the next ones.
         if (!was_playing && away_s >= 3.0 && clock_on_ && src && src->rate && !is_stream(src_station)) {
             const double adv = away_s;
@@ -1399,6 +1450,8 @@ void RadioEngine::worker()
                 continue;
             }
             if (src->seek(target)) {
+                pcm_buffering = "seek";
+                pcm_wait_since = 0;
                 out.flush();
                 played = target;
                 np_pos_ = played;
@@ -1420,6 +1473,8 @@ void RadioEngine::worker()
                 continue;
             }
             if (src->seek((uint64_t)target)) {
+                pcm_buffering = "seek";
+                pcm_wait_since = 0;
                 out.flush();
                 played = (uint64_t)target;
                 np_pos_ = played;
@@ -1433,14 +1488,59 @@ void RadioEngine::worker()
         int16_t* buf = out.acquire(100, &frames);
         if (!buf) continue;
         size_t got = 0;
+        PcmReadStatus read_status = PcmReadStatus::data;
+        const auto cancelled = [&] {
+            return quit_.load() || station_gen_.load() != src_gen || station_.load() != src_station;
+        };
+        if (cancelled()) continue;
         const unsigned long long read_t0 = GetTickCount64();
         while (got < frames) {
-            const size_t r = src->read(buf + got * src->channels, frames - got);
-            if (r == 0) break;
-            got += r;
+            const auto r = src->read_chunk(buf + got * src->channels, frames - got, cancelled);
+            got += r.frames;
+            read_status = r.status;
+            if (read_status != PcmReadStatus::data || !r.frames) break;
+        }
+        // Never feed samples decoded for a superseded station or track.
+        if (cancelled() || read_status == PcmReadStatus::cancelled) continue;
+        const auto read_done = GetTickCount64();
+        if (pcm_source) {
+            // A 50 ms poll can hide a much longer gap. Measure the continuous shortage
+            // across polls, and distinguish expected startup/seek buffering from starvation.
+            const auto hb = hb_ms_.load();
+            if (!playing_ || (read_done > hb && read_done - hb > 300)) {
+                pcm_wait_since = 0;
+            } else {
+                const bool again = read_status == PcmReadStatus::again;
+                if (again && !pcm_wait_since) pcm_wait_since = read_t0;
+                if (pcm_wait_since) {
+                    const auto late = read_done - pcm_wait_since;
+                    const bool ended = got || !again;
+                    auto& last_note = pcm_buffering ? pcm_buffer_note : pcm_starvation_note;
+                    // Report completed gaps over 250 ms, or a still ongoing gap after 5 s.
+                    // Keep the existing five-second log throttle, separately for buffering.
+                    if (late > 250 && (ended || late >= 5000) &&
+                        (!last_note || read_done - last_note > 5000)) {
+                        last_note = read_done;
+                        if (pcm_buffering)
+                            log_("custom-radio: PCM %s buffering: %llu ms (%s)", pcm_buffering, late,
+                                 ended ? (got ? "PCM arrived" : "decoder ended") : "ongoing");
+                        else if (got)
+                            log_("custom-radio: the song's sound came %llu ms late (its download or decoder fell behind) [PCM starvation]", late);
+                        else
+                            log_("custom-radio: PCM starvation: %llu ms (%s)", late, ended ? "decoder ended" : "ongoing");
+                    }
+                    // A partial buffer is progress, but its remaining shortage starts a new gap.
+                    if (ended) pcm_wait_since = again ? read_done : 0;
+                }
+                if (got) pcm_buffering = nullptr;
+            }
+        }
+        if (!got && read_status == PcmReadStatus::again) {
+            Sleep(10);
+            continue;
         }
         // A song whose sound comes in late (a download or decoder that fell behind) leaves a gap.
-        if (const unsigned long long late = GetTickCount64() - read_t0; late > 250 && played > 0) {
+        if (const unsigned long long late = read_done - read_t0; !pcm_source && late > 250 && played > 0) {
             static unsigned long long last_note = 0;
             if (GetTickCount64() - last_note > 5000) {
                 last_note = GetTickCount64();
@@ -1468,6 +1568,7 @@ void RadioEngine::worker()
             publish_title(src->title, src->song, src->artist);
         }
         if (got > 0) {
+            if (cancelled()) continue;
             if (game_feed_.load()) {
                 const float v = volume_gain(volume_.load());
                 game_feed_push(buf, got, src->rate, v);
@@ -1476,11 +1577,15 @@ void RadioEngine::worker()
                 out.submit(got, volume_.load(), gain_.load(), spatial());
             }
             played += got;
+            sent_audio = true;
             np_pos_ = played;
         }
-        if (got < frames && station_gen_.load() == src_gen) {
+        if ((read_status == PcmReadStatus::eof || read_status == PcmReadStatus::failed) && !cancelled()) {
+            if (read_status == PcmReadStatus::failed && sent_audio && stations_[src_station].youtube)
+                log_("custom-radio: [%s] %s: decoder failed, moving on",
+                     narrow(stations_[src_station].name).c_str(), src->title.c_str());
             // A YouTube song that gave no sound at all: say so, and don't race through the playlist.
-            if (stations_[src_station].youtube && played == 0) {
+            if (stations_[src_station].youtube && !sent_audio) {
                 log_(stations_[src_station].url.rfind("plex:", 0) == 0
                          ? "custom-radio: [%s] %s didn't play (the file from Plex couldn't be read)"
                          : "custom-radio: [%s] %s didn't play (YouTube refused it, or it's unavailable)",
@@ -1490,7 +1595,7 @@ void RadioEngine::worker()
                     for (int i = 0; i < 200 && !quit_ && station_gen_.load() == src_gen && station_.load() == src_station; ++i)
                         Sleep(50);
                 }
-            } else if (played > 0) {
+            } else if (sent_audio) {
                 yt_fails = 0;
             }
             // Track finished (local) or stream dropped: open the next one.

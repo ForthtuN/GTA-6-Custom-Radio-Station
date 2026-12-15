@@ -90,7 +90,7 @@ jobs:
       - name: Radio regression tests
         shell: pwsh
         run: |
-          cmake --build build/mod --config Release --target gta6cr_vise_abi gta6cr_menu_integration gta6cr_playback_tests --parallel 4
+          cmake --build build/mod --config Release --target gta6cr_vise_abi gta6cr_menu_integration gta6cr_playback_tests gta6cr_pcm_tests --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/mod/Release/gta6cr_menu_integration.exe "$env:RUNNER_TEMP/menu-$([guid]::NewGuid())"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -103,6 +103,8 @@ jobs:
           build/mod/Release/gta6cr_menu_integration.exe --check-blockers "$env:RUNNER_TEMP/blockers-$([guid]::NewGuid())"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/mod/Release/gta6cr_menu_integration.exe --check-focus
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          build/mod/Release/gta6cr_pcm_tests.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/mod/Release/gta6cr_playback_tests.exe "$env:RUNNER_TEMP/playback-$([guid]::NewGuid())"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

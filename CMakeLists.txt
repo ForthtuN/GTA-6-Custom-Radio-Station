@@ -79,6 +79,12 @@ get_target_property(menu_test_libs gta6-custom-radio LINK_LIBRARIES)
 # The worker test supplies a timed silent output and a local stand-in for a cached remote song.
 list(REMOVE_ITEM menu_test_sources src/radio_engine.cpp)
 add_executable(gta6cr_playback_tests EXCLUDE_FROM_ALL tests/playback_test.cpp ${menu_test_sources})
+# Offline pipe reader regression; no VISE runtime, decoder executable or network needed.
+add_executable(gta6cr_pcm_tests EXCLUDE_FROM_ALL tests/pcm_process_test.cpp src/youtube.cpp src/plex.cpp)
+target_link_libraries(gta6cr_pcm_tests PRIVATE winhttp)
+target_compile_features(gta6cr_pcm_tests PRIVATE cxx_std_20)
+target_compile_definitions(gta6cr_pcm_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+set_target_properties(gta6cr_pcm_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 foreach(t gta6cr_menu_integration gta6cr_playback_tests)
     target_link_libraries(${t} PRIVATE ${menu_test_libs})
     target_compile_features(${t} PRIVATE cxx_std_20)

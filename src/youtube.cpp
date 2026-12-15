@@ -95,7 +95,10 @@ HANDLE start_hidden(const std::wstring& cmd, HANDLE in, HANDLE out, HANDLE err, 
     std::vector<char> mem(size);
     auto* attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(mem.data());
     if (!InitializeProcThreadAttributeList(attrs, 1, 0, &size)) return nullptr;
-    if (n) UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list, n * sizeof(HANDLE), nullptr, nullptr);
+    if (n && !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list, n * sizeof(HANDLE), nullptr, nullptr)) {
+        DeleteProcThreadAttributeList(attrs);
+        return nullptr;
+    }
     STARTUPINFOEXW si{};
     si.StartupInfo.cb = sizeof si;
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -111,8 +114,13 @@ HANDLE start_hidden(const std::wstring& cmd, HANDLE in, HANDLE out, HANDLE err, 
                                    nullptr, g_tools.c_str(), &si.StartupInfo, &pi);
     DeleteProcThreadAttributeList(attrs);
     if (!ok) return nullptr;
-    if (job) AssignProcessToJobObject(job, pi.hProcess);
-    ResumeThread(pi.hThread);
+    if ((job && !AssignProcessToJobObject(job, pi.hProcess)) ||
+        ResumeThread(pi.hThread) == (DWORD)-1) {
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return nullptr;
+    }
     CloseHandle(pi.hThread);
     return pi.hProcess;
 }
@@ -597,13 +605,15 @@ void yt_prefetch(const std::vector<std::string>& ids)
 
 bool PcmProcess::start(const std::string& input, double start_seconds, bool is_page, bool background)
 {
-    stop();
+    // Keep the old decoder alive until a replacement has started (seek can fail).
     // A job ends yt-dlp, ffmpeg and anything they started together when the song stops.
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
-    if (job) {
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
-        li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof li);
+    if (!job) return false;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+    li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof li)) {
+        CloseHandle(job);
+        return false;
     }
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE out_rd = nullptr, out_wr = nullptr, in_rd = nullptr, in_wr = nullptr;
@@ -616,21 +626,26 @@ bool PcmProcess::start(const std::string& input, double start_seconds, bool is_p
     SetHandleInformation(out_rd, HANDLE_FLAG_INHERIT, 0);
 
     std::wstring cmd = q(g_tools + L"\\ffmpeg.exe") + L" -hide_banner -loglevel error -nostdin";
-    if (start_seconds > 0.05) {
+    std::wstring seek;
+    if (start_seconds > 0) {
         wchar_t ss[32];
         swprintf(ss, 32, L" -ss %.3f", start_seconds);
-        cmd += ss;
+        seek = ss;
     }
+    if (!is_page) cmd += seek;
+    HANDLE downloader = nullptr;
     if (is_page) {
         // yt-dlp downloads the song (the way YouTube accepts) and writes it into ffmpeg.
-        if (!CreatePipe(&in_rd, &in_wr, &sa, 1 << 20) ||
-            !start_hidden(ytdlp_cmd(L"-q -f bestaudio/best --no-playlist -o - " + q(widen(input))), nul, in_wr, nul, job)) {
+        if (CreatePipe(&in_rd, &in_wr, &sa, 1 << 20))
+            downloader = start_hidden(ytdlp_cmd(L"-q -f bestaudio/best --no-playlist -o - " + q(widen(input))),
+                                      nul, in_wr, nul, job);
+        if (!downloader) {
             cleanup();
             CloseHandle(out_rd);
             if (job) CloseHandle(job);
             return false;
         }
-        cmd += L" -i pipe:0";
+        cmd += L" -i pipe:0" + seek; // pipe input cannot seek; decode and discard instead
     } else {
         cmd += L" -i " + q(widen(input));
     }
@@ -640,69 +655,92 @@ bool PcmProcess::start(const std::string& input, double start_seconds, bool is_p
     cleanup();
     if (!ff) {
         if (job) { TerminateJobObject(job, 1); CloseHandle(job); }
+        if (downloader) CloseHandle(downloader);
         CloseHandle(out_rd);
         return false;
     }
+    stop();
     job_ = job;
     proc_ = ff;
+    download_ = downloader;
     pipe_ = out_rd;
-    started_ms_ = GetTickCount64();
-    has_sound_ = false;
+    empty_since_ = 0;
+    last_read_ms_ = 0;
+    decoder_done_ms_ = 0;
+    tail_size_ = 0;
     return true;
 }
 
-bool PcmProcess::ready()
+PcmReadResult PcmProcess::read(int16_t* out, size_t frames, const std::function<bool()>& cancelled)
 {
-    if (!pipe_ || has_sound_) return true;
-    DWORD avail = 0;
-    if (!PeekNamedPipe((HANDLE)pipe_, nullptr, 0, nullptr, &avail, nullptr) || avail ||
-        WaitForSingleObject((HANDLE)proc_, 0) == WAIT_OBJECT_0) {
-        has_sound_ = true;   // sound, or it ended (read() says so)
-        return true;
-    }
-    if (GetTickCount64() - started_ms_ > 60000) {
-        L("youtube: no sound after a minute, giving up on this song");
-        stop();
-        return true;
-    }
-    return false;
-}
-
-bool PcmProcess::discard(uint64_t& frames)
-{
-    if (!pipe_) { frames = 0; return false; }
-    char buf[65536];
-    while (frames) {
-        DWORD avail = 0;
-        if (!PeekNamedPipe((HANDLE)pipe_, nullptr, 0, nullptr, &avail, nullptr)) { frames = 0; return false; }
-        if (avail < 4) return true;   // nothing more yet
-        DWORD want = (DWORD)std::min<uint64_t>(std::min<uint64_t>(avail, sizeof buf), frames * 4);
-        want -= want % 4;
-        DWORD n = 0;
-        if (!ReadFile((HANDLE)pipe_, buf, want, &n, nullptr) || !n) { frames = 0; return false; }
-        // Keep whole frames: finish a partly read one.
-        while (n % 4) {
-            DWORD got = 0;
-            if (!ReadFile((HANDLE)pipe_, buf + n, 4 - n % 4, &got, nullptr) || !got) { frames = 0; return false; }
-            n += got;
-        }
-        has_sound_ = true;
-        frames -= std::min<uint64_t>(frames, n / 4);
-    }
-    return true;
-}
-
-size_t PcmProcess::read(int16_t* out, size_t frames)
-{
-    if (!pipe_) return 0;
-    char* p = reinterpret_cast<char*>(out);
-    size_t want = frames * 4, got = 0;
+    if (cancelled && cancelled()) return {0, PcmReadStatus::cancelled};
+    if (!pipe_) return {0, PcmReadStatus::failed};
+    if (!frames) return {0, PcmReadStatus::data};
+    auto* p = reinterpret_cast<unsigned char*>(out);
+    const size_t want = frames * 4;
+    size_t got = tail_size_;
+    std::memcpy(p, tail_, got);
+    const auto now_at_start = GetTickCount64();
+    // Pausing playback is not a continuous observation of an empty pipe.
+    if (now_at_start - last_read_ms_ > 1000) empty_since_ = 0;
+    last_read_ms_ = now_at_start;
+    const auto deadline = now_at_start + 50;
+    auto finish = [&](PcmReadStatus status) -> PcmReadResult {
+        // A pipe can split a stereo s16 frame anywhere. Carry its unfinished bytes across polls.
+        tail_size_ = got % 4;
+        std::memcpy(tail_, p + got - tail_size_, tail_size_);
+        if (status == PcmReadStatus::eof && tail_size_) status = PcmReadStatus::failed;
+        return {got / 4, status};
+    };
     while (got < want) {
-        DWORD n = 0;
-        if (!ReadFile((HANDLE)pipe_, p + got, (DWORD)(want - got), &n, nullptr) || n == 0) break;
-        got += n;
+        if (cancelled && cancelled()) return finish(PcmReadStatus::cancelled);
+        DWORD avail = 0;
+        if (!PeekNamedPipe((HANDLE)pipe_, nullptr, 0, nullptr, &avail, nullptr)) {
+            const DWORD err = GetLastError();
+            if (err != ERROR_BROKEN_PIPE && err != ERROR_PIPE_NOT_CONNECTED)
+                return finish(PcmReadStatus::failed);
+            avail = 0;
+        }
+        if (avail) {
+            // Only this thread reads this pipe; a read of already available bytes cannot wait for more.
+            DWORD n = 0;
+            if (!ReadFile((HANDLE)pipe_, p + got, (DWORD)std::min<size_t>(avail, want - got), &n, nullptr) || !n)
+                return finish(PcmReadStatus::failed);
+            got += n;
+            empty_since_ = 0;
+        } else {
+            const DWORD wait = WaitForSingleObject((HANDLE)proc_, 0);
+            if (wait == WAIT_OBJECT_0) {
+                // The producer may have written its last bytes between Peek and the process exit.
+                if (PeekNamedPipe((HANDLE)pipe_, nullptr, 0, nullptr, &avail, nullptr) && avail) continue;
+                DWORD code = 1;
+                if (!GetExitCodeProcess((HANDLE)proc_, &code) || code != 0)
+                    return finish(PcmReadStatus::failed);
+                if (!download_) return finish(PcmReadStatus::eof);
+                const DWORD download_wait = WaitForSingleObject((HANDLE)download_, 0);
+                if (download_wait == WAIT_OBJECT_0)
+                    return finish(GetExitCodeProcess((HANDLE)download_, &code) && code == 0
+                                  ? PcmReadStatus::eof : PcmReadStatus::failed);
+                if (download_wait != WAIT_TIMEOUT) return finish(PcmReadStatus::failed);
+                // ffmpeg can finish just before yt-dlp exits. Don't treat an unverified
+                // downloader exit as EOF, and don't wait indefinitely for its cleanup.
+                const auto now = GetTickCount64();
+                if (!decoder_done_ms_) decoder_done_ms_ = now;
+                if (now - decoder_done_ms_ >= 2000) return finish(PcmReadStatus::failed);
+            }
+            else if (wait != WAIT_TIMEOUT) return finish(PcmReadStatus::failed);
+            const auto now = GetTickCount64();
+            if (!empty_since_) empty_since_ = now;
+            if (now - empty_since_ >= 60000) {
+                L("youtube: no PCM for a minute, giving up on this decoder");
+                return finish(PcmReadStatus::failed);
+            }
+            if (now >= deadline) return finish(PcmReadStatus::again);
+            Sleep(5);
+        }
+        if (got < want && GetTickCount64() >= deadline) return finish(PcmReadStatus::again);
     }
-    return got / 4;
+    return finish(PcmReadStatus::data);
 }
 
 void PcmProcess::stop()
@@ -710,12 +748,18 @@ void PcmProcess::stop()
     if (job_) TerminateJobObject((HANDLE)job_, 0);
     if (proc_) {
         TerminateProcess((HANDLE)proc_, 0);
-        WaitForSingleObject((HANDLE)proc_, 2000);
+        // Give the decoder a short chance to release a pinned cache file.
+        WaitForSingleObject((HANDLE)proc_, 50);
         CloseHandle((HANDLE)proc_);
         proc_ = nullptr;
     }
+    if (download_) { CloseHandle((HANDLE)download_); download_ = nullptr; }
     if (job_) { CloseHandle((HANDLE)job_); job_ = nullptr; }
     if (pipe_) { CloseHandle((HANDLE)pipe_); pipe_ = nullptr; }
+    empty_since_ = 0;
+    last_read_ms_ = 0;
+    decoder_done_ms_ = 0;
+    tail_size_ = 0;
 }
 
 } // namespace fm
