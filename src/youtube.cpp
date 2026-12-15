@@ -196,10 +196,10 @@ void retire_stream_job(HANDLE job, const std::string& id)
     }
 }
 
-// The cache worker owns this job and waits off the audio thread until Windows reports
-// that no process remains associated with the job. Global shutdown may abandon the
-// confirmation because no new playback can start.
-void finish_cache_job(HANDLE job)
+// The cache worker owns this job and parent handle. Wait off the audio thread
+// for both empty job accounting and the parent process's actual exit signal.
+// Global shutdown may abandon confirmation because no new playback can start.
+void finish_cache_job(HANDLE job, HANDLE proc)
 {
     const BOOL terminated = TerminateJobObject(job, 1);
     const DWORD terminate_error = terminated ? ERROR_SUCCESS : GetLastError();
@@ -208,7 +208,7 @@ void finish_cache_job(HANDLE job)
     bool noted = false;
     const auto t0 = GetTickCount64();
     while (!g_quit) {
-        if (job_empty(job)) return;
+        if (job_empty(job) && WaitForSingleObject(proc, 0) == WAIT_OBJECT_0) return;
         if (!noted && GetTickCount64() - t0 >= kYtHandoffDeadlineMs) {
             L("youtube: cache process exit not confirmed; keeping download reserved");
             noted = true;
@@ -244,7 +244,7 @@ bool run(const std::wstring& cmd, std::string& out, DWORD timeout_ms, DWORD* cod
     for (;;) {
         if (GetTickCount64() - t0 > timeout_ms || g_quit || (cancel && *cancel)) {
             // finish_cache_job owns cache-job termination and waits for zero job
-            // accounting before the cache worker releases the ID reservation.
+            // accounting and parent exit before the worker releases the ID reservation.
             if (!job.h) TerminateProcess(proc, 1);
             break;
         }
@@ -274,7 +274,7 @@ bool run(const std::wstring& cmd, std::string& out, DWORD timeout_ms, DWORD* cod
         WaitForSingleObject(proc, 2000);
     }
     GetExitCodeProcess(proc, &c);
-    if (job.h) finish_cache_job(job.h);
+    if (job.h) finish_cache_job(job.h, proc);
     if (code) *code = c;
     CloseHandle(rd);
     CloseHandle(proc);

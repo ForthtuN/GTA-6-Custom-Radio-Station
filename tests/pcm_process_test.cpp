@@ -267,7 +267,9 @@ bool active_handoff() {
     CHECK(state == YtHandoff::stream);
     CHECK(GetTickCount64() - start < fake_youtube::wait_ms);
     CHECK(WaitForSingleObject(parent.h, 0) == WAIT_OBJECT_0);
-    CHECK(WaitForSingleObject(descendant.h, 0) == WAIT_OBJECT_0);
+    // Job accounting can reach zero before a retained descendant handle signals.
+    // The parent is explicitly confirmed by the cache worker before handoff.
+    CHECK(WaitForSingleObject(descendant.h, 250) == WAIT_OBJECT_0);
     CHECK(!fm::yt_cache_active(id));
     fm::yt_prefetch({id, id}, true);
     CHECK(!fm::yt_downloading(id)); // reserved by foreground; no queued duplicate

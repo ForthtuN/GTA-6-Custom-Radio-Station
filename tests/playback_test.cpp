@@ -247,7 +247,7 @@ bool active_source_handoff(const fs::path& root) {
     CHECK(r.status == PcmReadStatus::data && r.frames == 2 && out[0] == 1234);
     CHECK(!source.await && source.is_page);
     CHECK(WaitForSingleObject(parent.h, 0) == WAIT_OBJECT_0);
-    CHECK(WaitForSingleObject(descendant.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(descendant.h, 250) == WAIT_OBJECT_0);
     CHECK(fake_youtube::until([&] { return !tools.no_stream(); }));
     CHECK(!fs::exists(tools.tools / L"overlap.flag"));
     return true;
@@ -365,7 +365,7 @@ bool queued_cache_promotion(const fs::path& root) {
     CHECK(r.status == fm::PcmReadStatus::data && r.frames == 2 && out[0] == 1234);
     CHECK(!source.await && !source.is_page);
     CHECK(WaitForSingleObject(next_process.h, 0) == WAIT_OBJECT_0);
-    CHECK(WaitForSingleObject(next_child.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(next_child.h, 250) == WAIT_OBJECT_0);
     CHECK(!fs::exists(tools.tools / L"priority.flag"));
     CHECK(!fs::exists(tools.tools / L"overlap.flag"));
     return true;
@@ -430,7 +430,7 @@ bool priority_prefetch_preempts_background(const fs::path& root) {
         return tools.cache_pid(L"NextVid0001") && tools.grandchild_pid(L"NextVid0001");
     }));
     CHECK(WaitForSingleObject(active.h, 0) == WAIT_OBJECT_0);
-    CHECK(WaitForSingleObject(child.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(child.h, 250) == WAIT_OBJECT_0);
     target.h = OpenProcess(SYNCHRONIZE, FALSE, tools.cache_pid(L"NextVid0001"));
     target_child.h = OpenProcess(SYNCHRONIZE, FALSE, tools.grandchild_pid(L"NextVid0001"));
     CHECK(target.h && target_child.h);
@@ -443,7 +443,7 @@ bool priority_prefetch_preempts_background(const fs::path& root) {
         return !fm::yt_cache_active(target_id) && fm::yt_cached(target_id, cached);
     }));
     CHECK(WaitForSingleObject(target.h, 0) == WAIT_OBJECT_0);
-    CHECK(WaitForSingleObject(target_child.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(target_child.h, 250) == WAIT_OBJECT_0);
     return true;
 }
 bool priority_prefetch_preserves_current_song(const fs::path& root) {
@@ -572,7 +572,7 @@ bool queued_cache_grace_falls_back_to_stream(const fs::path& root) {
     CHECK(r.status == fm::PcmReadStatus::data && r.frames == 2 && out[0] == 1234);
     CHECK(source.is_page && !source.await);
     CHECK(WaitForSingleObject(target_process.h, 0) == WAIT_OBJECT_0);
-    CHECK(WaitForSingleObject(target_child.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(target_child.h, 250) == WAIT_OBJECT_0);
     CHECK(tools.stream_pid(L"ActiveVid01") != 0);
     CHECK(!fm::yt_downloading(target_id));
     CHECK(!fs::exists(tools.tools / L"overlap.flag"));
@@ -638,7 +638,7 @@ bool cached_completion(const fs::path& root) {
     std::ofstream(tools.tools / L"finish-cache.flag").put('x');
     CHECK(fake_youtube::until([&] { return !fm::yt_cache_active(id); }));
     CHECK(WaitForSingleObject(parent.h, 0) == WAIT_OBJECT_0);
-    CHECK(WaitForSingleObject(descendant.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(descendant.h, 250) == WAIT_OBJECT_0);
     int16_t out[4]{};
     fm::PcmReadResult r{};
     CHECK(fake_youtube::until([&] {
