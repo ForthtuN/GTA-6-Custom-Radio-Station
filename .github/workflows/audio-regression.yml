@@ -1,7 +1,7 @@
 name: FortuN audio regression
 on:
   push:
-    branches: [gotland-fm]
+    branches: [gotland-fm, 'fix/**']
     paths:
       - 'src/**'
       - 'tests/**'
@@ -19,11 +19,13 @@ jobs:
       - name: Configure standalone audio tests
         run: cmake -S . -B build/audio -A x64 -DGTA6CR_AUDIO_TESTS_ONLY=ON
       - name: Build offline tests
-        run: cmake --build build/audio --config Release --target gta6cr_pcm_tests gta6cr_apu_tests --parallel 4
-      - name: PCM and APU regression tests
+        run: cmake --build build/audio --config Release --target gta6cr_pcm_tests gta6cr_apu_tests gta6cr_dsp_tests --parallel 4
+      - name: PCM, APU and DSP regression tests
         shell: pwsh
         run: |
           build/audio/Release/gta6cr_pcm_tests.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/audio/Release/gta6cr_apu_tests.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          build/audio/Release/gta6cr_dsp_tests.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

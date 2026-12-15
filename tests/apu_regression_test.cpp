@@ -179,7 +179,8 @@ struct ReferenceFeed {
     unsigned rate = 0;
     double pos = 1.0;
     float lim = 1.0f;
-    bool push(const int16_t* in, size_t frames, unsigned hz, float gain, float boost) {
+    bool push(const int16_t* in, size_t frames, unsigned hz, float gain, float boost,
+              const float* track_gain = nullptr) {
         if (!frames) return true;
         if (rate != hz) {
             rate = hz;
@@ -189,10 +190,14 @@ struct ReferenceFeed {
         const float k = gain / 32768.0f;
         const size_t old = work.size() / 2;
         work.resize((old + frames) * 2);
-        for (size_t j = 0; j < frames * 2; ++j) work[old * 2 + j] = in[j] * k;
+        for (size_t f = 0; f < frames; ++f) {
+            const float level = track_gain ? track_gain[f] : 1.0f;
+            work[(old + f) * 2] = in[f * 2] * k * level;
+            work[(old + f) * 2 + 1] = in[f * 2 + 1] * k * level;
+        }
         const size_t total = work.size() / 2;
         const double step = (double)hz / 48000;
-        const float release = 1.0f - std::exp(-1.0f / (0.25f * 48000.0f));
+        const float release = 1.0f - std::exp(-1.0f / (0.08f * 48000.0f));
         while (pos + 2.0 < (double)total) {
             const size_t i = (size_t)pos;
             // Detect inherited invalid indexing before invoking the production algorithm.
@@ -211,7 +216,7 @@ struct ReferenceFeed {
             const float peak = (std::max)(std::fabs(out[0]), std::fabs(out[1]));
             const float want = peak > 0.95f ? 0.95f / peak : 1.0f;
             lim = want < lim ? want : lim + (want - lim) * release;
-            for (int c = 0; c < 2; ++c) ring[w + c] = std::clamp(out[c] * lim, -1.0f, 1.0f);
+            for (int c = 0; c < 2; ++c) ring[w + c] = std::clamp(out[c] * lim, -0.95f, 0.95f);
             ++written;
             pos += step;
         }
@@ -229,7 +234,7 @@ void reset_feed() {
     g_written = g_flush_at = 0;
     g_in_rate = 0;
     g_in_pos = 1.0;
-    g_lim_gain = 1.0f;
+    g_feed_limiter.reset();
     g_work.clear();
     g_feed_boost = 1.0f;
 }
@@ -253,11 +258,12 @@ bool feed_reference() {
             game_feed_push(pcm.data(), n, hz, gain);
             CHECK(g_written == ref.written);
             CHECK(std::memcmp(g_ring.data(), ref.ring.data(), ref.ring.size() * sizeof(float)) == 0);
+            for (float sample : g_staged) CHECK(std::fabs(sample) <= 0.950001f);
             CHECK(g_work.size() == ref.work.size());
             if (!ref.work.empty())
                 CHECK(std::memcmp(g_work.data(), ref.work.data(), ref.work.size() * sizeof(float)) == 0);
             CHECK(std::memcmp(&g_in_pos, &ref.pos, sizeof(double)) == 0);
-            CHECK(std::memcmp(&g_lim_gain, &ref.lim, sizeof(float)) == 0);
+            CHECK(std::fabs(g_feed_limiter.gain() - ref.lim) < 1e-7f);
             if (n > kRing) CHECK(ref.written - before > kRing);
             if (n == 960) {
                 game_feed_flush();
@@ -281,6 +287,45 @@ bool feed_reference() {
     CHECK(s.cursor == flush + 4);
     for (size_t i = 0; i < out.size(); ++i)
         CHECK(std::memcmp(&out[i], &ref.ring[(flush * 2 + i) % (kRing * 2)], sizeof(float)) == 0);
+    return true;
+}
+bool feed_keeps_leveler_gain_in_float_until_final_limit() {
+    Fixture f;
+    reset_feed();
+    ReferenceFeed ref;
+    constexpr size_t frames = 960;
+    std::vector<int16_t> pcm(frames * 2);
+    std::vector<float> track_gain(frames);
+    for (size_t i = 0; i < frames; ++i) {
+        pcm[i * 2] = pcm[i * 2 + 1] = 30000;
+        track_gain[i] = 1.75f + 0.10f * (float)i / (float)(frames - 1);
+    }
+    constexpr float volume = 0.80f;
+    game_feed_set_boost_db(6.0f);
+    CHECK(ref.push(pcm.data(), frames, 48000, volume, g_feed_boost.load(), track_gain.data()));
+    game_feed_push(pcm.data(), frames, 48000, volume, track_gain.data());
+    CHECK(g_written == ref.written);
+    CHECK(std::memcmp(g_ring.data(), ref.ring.data(), ref.ring.size() * sizeof(float)) == 0);
+    CHECK(std::memcmp(g_work.data(), ref.work.data(), ref.work.size() * sizeof(float)) == 0);
+    float staged_peak = 0.0f;
+    for (size_t i = 0; i < g_staged.size(); ++i) staged_peak = (std::max)(staged_peak, std::fabs(g_staged[i]));
+    CHECK(staged_peak <= 0.950001f);
+    float preboost_peak = 0.0f;
+    for (float sample : g_work) preboost_peak = (std::max)(preboost_peak, std::fabs(sample));
+    CHECK(preboost_peak > 1.0f); // proves the Leveler envelope stayed float instead of saturating to int16
+    return true;
+}
+bool feed_limiter_resets_at_track_boundary() {
+    Fixture f;
+    reset_feed();
+    std::vector<int16_t> pcm(960 * 2, 32767);
+    game_feed_set_boost_db(6.0f);
+    game_feed_set_track("loud first track");
+    game_feed_push(pcm.data(), 960, 48000, 1.0f);
+    CHECK(g_feed_limiter.gain() < 0.99f);
+    game_feed_set_track("next track");
+    CHECK(std::fabs(g_feed_limiter.gain() - 1.0f) < 1e-7f);
+    CHECK(g_feed_track == "next track");
     return true;
 }
 bool no_output_avoids_reader_lock() {
@@ -385,6 +430,8 @@ int main() {
         run("failed lifecycle boundary", lifecycle(kind, E_FAIL));
     }
     run("bit-exact ring DSP, wrap, oversized batch and flush", feed_reference());
+    run("per-frame Leveler gain stays float until final feed limiter", feed_keeps_leveler_gain_in_float_until_final_limit());
+    run("feed limiter resets at a new track boundary", feed_limiter_resets_at_track_boundary());
     run("zero-output producer avoids reader lock", no_output_avoids_reader_lock());
     run("adaptive underrun refill, bounded growth and stable decay", adaptive_refill_recovery());
     return failures ? 1 : 0;

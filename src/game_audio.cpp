@@ -1,5 +1,6 @@
 // game_audio.cpp  --  see game_audio.hpp.
 #include "game_audio.hpp"
+#include "audio_dsp.hpp"
 #include "wheel_probe.hpp"   // find_game_base
 
 #include <windows.h>
@@ -596,6 +597,21 @@ bool patch(void** slot, void* fn, void** old)
     return true;
 }
 
+// One final, stereo-linked peak limiter for the game-feed path. Leveler supplies track gain as
+// float samples and deliberately does not limit before this post-boost/post-resample stage.
+PeakLimiter g_feed_limiter{kRate, 80.0f, 0.95f};
+std::string g_feed_track = "unknown";                     // under g_producer_mu
+unsigned long long g_feed_stats_ms = 0;                    // under g_producer_mu
+
+void log_feed_limiter_stats()
+{
+    const LimiterStats s = g_feed_limiter.take_stats();
+    if (!g_log || !s.frames) return;
+    g_log("game-sound: limiter[feed] %s: max reduction %.2f dB, avg %.2f dB, limited %.1f%%, peak %.3f",
+          g_feed_track.c_str(), s.max_reduction_db(), s.average_reduction_db(), s.limited_percent(),
+          s.max_input_peak);
+}
+
 } // namespace
 
 bool game_audio_install(LogFn log, const std::wstring& index_path)
@@ -617,6 +633,9 @@ bool game_audio_install(LogFn log, const std::wstring& index_path)
     {
         std::lock_guard<std::mutex> lk(g_producer_mu);
         g_work.assign(3 * 2, 0.0f);
+        g_feed_limiter.reset();
+        g_feed_track = "unknown";
+        g_feed_stats_ms = GetTickCount64();
     }
     g_next = reinterpret_cast<EnqueueFn>(*slot);
     void* old = nullptr;
@@ -700,15 +719,16 @@ std::atomic<float> g_feed_boost{1.0f};
 
 void game_feed_set_boost_db(float db) { g_feed_boost = std::pow(10.0f, std::clamp(db, -12.0f, 18.0f) / 20.0f); }
 
-// Limiter for music_boost: rides the volume instead of bending the wave. When a boosted peak would pass
-// kCeiling the gain drops at once just enough, then comes back up over about a quarter second. (1.3.3
-// bent every sample above 0.8 instead: with +6 dB that squashed loud songs' bass up to 30% of the time,
-// which sounded "bass boosted".) Same gain on both channels, so the stereo picture stays put.
-constexpr float kCeiling = 0.95f;
-float g_lim_gain = 1.0f;                                   // under g_producer_mu
-const float kLimRelease = 1.0f - std::exp(-1.0f / (0.25f * 48000.0f));
+void game_feed_set_track(const char* title)
+{
+    std::lock_guard<std::mutex> producer(g_producer_mu);
+    log_feed_limiter_stats();
+    g_feed_track = title && *title ? title : "unknown";
+    g_feed_limiter.reset();
+    g_feed_stats_ms = GetTickCount64();
+}
 
-void game_feed_push(const int16_t* in, size_t frames, unsigned rate, float gain)
+void game_feed_push(const int16_t* in, size_t frames, unsigned rate, float gain, const float* track_gain)
 {
     if (!g_on.load() || !rate || !frames) return;
     std::lock_guard<std::mutex> producer(g_producer_mu);
@@ -721,7 +741,13 @@ void game_feed_push(const int16_t* in, size_t frames, unsigned rate, float gain)
     const float boost = g_feed_boost.load();
     const size_t old = g_work.size() / 2;
     g_work.resize((old + frames) * 2);
-    for (size_t i = 0; i < frames * 2; ++i) g_work[old * 2 + i] = in[i] * k;
+    for (size_t f = 0; f < frames; ++f) {
+        // Keep the Leveler's per-frame gain in float until after resampling. Converting a boosted,
+        // un-limited Leveler result back to int16 here would clip before the final limiter can act.
+        const float level = track_gain ? track_gain[f] : 1.0f;
+        g_work[(old + f) * 2] = in[f * 2] * k * level;
+        g_work[(old + f) * 2 + 1] = in[f * 2 + 1] * k * level;
+    }
     const size_t total = g_work.size() / 2;
     const double step = (double)rate / kRate;
     g_staged.clear();
@@ -738,16 +764,22 @@ void game_feed_push(const int16_t* in, size_t frames, unsigned rate, float gain)
             const float d = -0.5f * y0 + 0.5f * y2;
             out[c] = (((a * t + b) * t + d) * t + y1) * boost;
         }
-        const float peak = (std::max)(std::fabs(out[0]), std::fabs(out[1]));
-        const float want = peak > kCeiling ? kCeiling / peak : 1.0f;
-        g_lim_gain = want < g_lim_gain ? want : g_lim_gain + (want - g_lim_gain) * kLimRelease;
-        for (int c = 0; c < 2; ++c) g_staged.push_back(std::clamp(out[c] * g_lim_gain, -1.0f, 1.0f));
+        g_feed_limiter.process_frame(out[0], out[1]);
+        const float ceiling = g_feed_limiter.ceiling();
+        for (int c = 0; c < 2; ++c) g_staged.push_back(std::clamp(out[c], -ceiling, ceiling));
         g_in_pos += step;
     }
     // Keep the last 3 input frames for the next call.
     const size_t keep_from = total - 3;
     g_work.erase(g_work.begin(), g_work.begin() + keep_from * 2);
     g_in_pos -= (double)keep_from;
+
+    const unsigned long long now = GetTickCount64();
+    if (!g_feed_stats_ms) g_feed_stats_ms = now;
+    if (now - g_feed_stats_ms >= 1000) {
+        log_feed_limiter_stats();
+        g_feed_stats_ms = now;
+    }
 
     // Publish the whole batch atomically to readers, with at most two copies.
     // For oversized batches retain the same tail as the old circular writes.

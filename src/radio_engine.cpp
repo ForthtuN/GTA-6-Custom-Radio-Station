@@ -10,6 +10,7 @@
 #include "tags.hpp"
 #include "spotify.hpp"
 #include "game_audio.hpp"
+#include "audio_dsp.hpp"
 #include "spotify_capture.hpp"
 #include "level.hpp"
 #include "mf_audio.hpp"
@@ -762,35 +763,63 @@ private:
     bool paused_ = false;
 };
 
-// Evens out how loud songs are (level.hpp): the song's gain glides to its target (a measurement can
-// arrive while it plays), and a limiter keeps a raised quiet song from clipping. Stereo 16-bit in place.
+// Evens out how loud songs are (level.hpp). On direct waveOut playback this also owns the final limiter.
+// On game_feed playback only the per-frame gain envelope is exported; the one final limiter runs after
+// volume, music_boost and resampling in game_audio.cpp, avoiding a cascaded pair of gain envelopes.
 struct Leveler {
     bool on = false;
-    float target = 1.0f, cur = 1.0f, lim = 1.0f;
+    float target = 1.0f, cur = 1.0f;
     unsigned rate = 48000;
+    float glide = 0.0f;
+    PeakLimiter limiter{48000, 250.0f, 0.95f};
+    unsigned long long last_report_ms = 0;
     void start(float db, unsigned r)
     {
         on = true;
         rate = r ? r : 48000;
         target = cur = std::pow(10.0f, db / 20.0f);
-        lim = 1.0f;
+        glide = 1.0f - std::exp(-1.0f / (0.2f * rate));
+        limiter.configure(rate, 250.0f, 0.95f); // preserve direct waveOut's existing limiter timing
+        last_report_ms = GetTickCount64();
     }
     void change(float db) { target = std::pow(10.0f, db / 20.0f); }
+    float next_gain()
+    {
+        if (!on) return 1.0f;
+        cur += (target - cur) * glide;
+        return cur;
+    }
+    void make_gains(float* gains, size_t frames)
+    {
+        if (!gains) return;
+        if (!on) {
+            std::fill(gains, gains + frames, 1.0f);
+            return;
+        }
+        for (size_t f = 0; f < frames; ++f) gains[f] = next_gain();
+    }
     void process(int16_t* b, size_t frames)
     {
         if (!on) return;
-        const float glide = 1.0f - std::exp(-1.0f / (0.2f * rate));     // ~200 ms to a new gain
-        const float release = 1.0f - std::exp(-1.0f / (0.25f * rate));  // limiter lets go in ~250 ms
-        const float ceiling = 0.95f * 32767.0f;
         for (size_t f = 0; f < frames; ++f) {
-            cur += (target - cur) * glide;
-            const float l = b[f * 2] * cur, r = b[f * 2 + 1] * cur;
-            const float pk = std::max(std::fabs(l), std::fabs(r));
-            if (pk * lim > ceiling) lim = ceiling / pk;
-            else lim += (1.0f - lim) * release;
-            b[f * 2] = (int16_t)std::clamp(l * lim, -32768.0f, 32767.0f);
-            b[f * 2 + 1] = (int16_t)std::clamp(r * lim, -32768.0f, 32767.0f);
+            const float gain = next_gain();
+            float left = (float)b[f * 2] * gain / 32768.0f;
+            float right = (float)b[f * 2 + 1] * gain / 32768.0f;
+            limiter.process_frame(left, right);
+            b[f * 2] = (int16_t)std::clamp(left * 32768.0f, -32768.0f, 32767.0f);
+            b[f * 2 + 1] = (int16_t)std::clamp(right * 32768.0f, -32768.0f, 32767.0f);
         }
+    }
+    void report(LogFn log, const char* title)
+    {
+        const unsigned long long now = GetTickCount64();
+        if (!log || now - last_report_ms < 1000) return;
+        last_report_ms = now;
+        const LimiterStats s = limiter.take_stats();
+        if (s.frames)
+            log("level: limiter[direct] %s: max reduction %.2f dB, avg %.2f dB, limited %.1f%%, peak %.3f",
+                title ? title : "unknown", s.max_reduction_db(), s.average_reduction_db(), s.limited_percent(),
+                s.max_input_peak);
     }
 };
 
@@ -1112,6 +1141,7 @@ void RadioEngine::worker()
     unsigned spot_song = 0;
     int spot_media = 0;
     Leveler lev;
+    std::vector<float> level_gains;   // reused per PCM batch; keeps track gain in float for game_feed
     LevelConfig track_level;
     bool lev_known = true;                // the playing song's gain is known (or it isn't leveled)
     unsigned long long lev_poll = 0;
@@ -1168,10 +1198,12 @@ void RadioEngine::worker()
             }
             if (!sp.found && spot_song != ~0u) {
                 spot_song = ~0u;
+                game_feed_set_track(app);
                 publish_title(app, app, std::string("Open ") + app + " to play");
             }
             if (sp.found && sp.song_id != spot_song) {
                 spot_song = sp.song_id;
+                game_feed_set_track(sp.title.empty() ? app : sp.title.c_str());
                 if (sp.title.empty()) {
                     log_("custom-radio: [%s] nothing loaded in the player yet", app);
                     publish_title(app, app, std::string("Play a song in ") + app);
@@ -1441,6 +1473,7 @@ void RadioEngine::worker()
             log_("custom-radio: [%s] %s", narrow(s.name).c_str(), src->title.c_str());
             src->title_changed = false;
             publish_title(src->title, src->song, src->artist);
+            game_feed_set_track(src->title.c_str());
             if (!out.matches(2, src->rate) && !out.open(2, src->rate)) {
                 log_("custom-radio: could not open audio output (%u Hz, %u ch)", src->rate, src->channels);
                 src.reset();
@@ -1574,19 +1607,23 @@ void RadioEngine::worker()
                 log_("level: %s: %s, gain now %+.1f dB", src->title.c_str(), why.c_str(), db);
             }
         }
-        lev.process(buf, got);
         if (src->title_changed) {
             src->title_changed = false;
             log_("custom-radio: [%s] %s", narrow(stations_[src_station].name).c_str(), src->title.c_str());
             publish_title(src->title, src->song, src->artist);
+            game_feed_set_track(src->title.c_str());
         }
         if (got > 0) {
             if (cancelled()) continue;
             if (game_feed_.load()) {
                 const float v = volume_gain(volume_.load());
-                game_feed_push(buf, got, src->rate, v);
+                level_gains.resize(got);
+                lev.make_gains(level_gains.data(), got);
+                game_feed_push(buf, got, src->rate, v, level_gains.data());
                 out.submit(got, 0, 0.0f);   // silent: the output only keeps time
             } else {
+                lev.process(buf, got);
+                lev.report(log_, src->title.c_str());
                 out.submit(got, volume_.load(), gain_.load(), spatial());
             }
             played += got;

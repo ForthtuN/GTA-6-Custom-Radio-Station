@@ -32,9 +32,12 @@ uint32_t game_audio_station_hash(size_t i);
 // Song lengths in seconds (0 = none), from AUDIO::_GET_CURRENT_TRACK_DURATION, every game tick.
 void game_audio_set_lengths(float custom, const float* stations, size_t n);
 
-// Your music, from the radio engine's worker: interleaved stereo at `rate`, already at its volume.
-void game_feed_push(const int16_t* stereo, size_t frames, unsigned rate, float gain);
-// Extra loudness for everything fed to the game (dB), with a soft limiter so peaks don't clip.
+// Set the telemetry/reset boundary when a new song starts. The limiter state never leaks across tracks.
+void game_feed_set_track(const char* title);
+// Your music, from the radio engine's worker: interleaved stereo at `rate`; track_gain is an optional
+// per-frame Leveler envelope kept in float until the final game-feed limiter, avoiding early int16 clipping.
+void game_feed_push(const int16_t* stereo, size_t frames, unsigned rate, float gain, const float* track_gain = nullptr);
+// Extra loudness for everything fed to the game (dB); one final peak limiter protects the boosted signal.
 void game_feed_set_boost_db(float db);
 // Song change / skip: streams drop what they have not played yet and go straight to the new audio.
 void game_feed_flush();

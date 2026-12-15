@@ -12,6 +12,10 @@ add_executable(gta6cr_apu_tests EXCLUDE_FROM_ALL tests/apu_regression_test.cpp)
 target_compile_features(gta6cr_apu_tests PRIVATE cxx_std_20)
 target_compile_definitions(gta6cr_apu_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 set_target_properties(gta6cr_apu_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+# Portable, deterministic DSP checks: no game, Windows audio device or decoder required.
+add_executable(gta6cr_dsp_tests EXCLUDE_FROM_ALL tests/audio_dsp_test.cpp)
+target_compile_features(gta6cr_dsp_tests PRIVATE cxx_std_20)
+set_target_properties(gta6cr_dsp_tests PROPERTIES CXX_EXTENSIONS OFF)
 
 option(GTA6CR_AUDIO_TESTS_ONLY "Configure standalone offline audio regression tests" OFF)
 if(GTA6CR_AUDIO_TESTS_ONLY)
