@@ -508,8 +508,8 @@ bool game_audio_install(LogFn log, const std::wstring& index_path)
         g_slot = nullptr;
         return false;
     }
-    g_on = true;
-    log("game-sound: on (%zu fingerprints, %zu songs); Custom is heard through the game's own sound", g_index.size(), kItems);
+    // Both indexes and the optional match log must be ready before hooks analyse packets.
+    g_dj_index.clear();
     {
         std::wstring dj = index_path;
         const size_t slash = dj.find_last_of(L"\\/");
@@ -529,6 +529,8 @@ bool game_audio_install(LogFn log, const std::wstring& index_path)
         else
             log("game-sound: dj-index.lsix missing; the DJ is not silenced");
     }
+    g_on = true;
+    log("game-sound: on (%zu fingerprints, %zu songs); Custom is heard through the game's own sound", g_index.size(), kItems);
     return true;
 }
 
