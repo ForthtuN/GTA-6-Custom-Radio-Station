@@ -54,8 +54,9 @@ bool yt_cached(const std::string& id, std::wstring& path);
 void yt_prefetch(const std::vector<std::string>& ids, bool priority = false);
 // True while the song is being downloaded to the cache, or waits its turn to be.
 bool yt_downloading(const std::string& id);
-// One foreground player: remove queued copies and reserve this ID against new cache downloads.
-// Returns true if an active cache transfer or retiring stream of this ID must finish first.
+// One foreground player: reserve this ID, promote queued work to the front, and cancel
+// an older background transfer so the selected queued item can start next.
+// Returns true while this ID is active, queued, or has a retiring stream.
 bool yt_claim_playback(const std::string& id);
 bool yt_cache_active(const std::string& id, bool cancel = false);
 void yt_release_playback(const std::string& id, bool cache_after);
@@ -63,6 +64,9 @@ void yt_release_playback(const std::string& id, bool cache_after);
 // a stream until the cache worker has confirmed the whole previous job exited.
 inline constexpr unsigned long long kYtHandoffGraceMs = 750;
 inline constexpr unsigned long long kYtHandoffDeadlineMs = 3000;
+// Leave a full active-download grace plus one 50 ms audio poll after queue promotion.
+inline constexpr unsigned long long kYtHandoffQueueDeadlineMs =
+    kYtHandoffDeadlineMs - kYtHandoffGraceMs - 50;
 enum class YtHandoff { waiting, cached, stream, cancelled, failed };
 YtHandoff yt_playback_handoff(const std::string& id, unsigned long long elapsed_ms,
                               const std::function<bool()>& cancelled, std::wstring& path);
@@ -98,6 +102,10 @@ private:
     unsigned long long empty_since_ = 0;
     unsigned long long last_read_ms_ = 0;
     unsigned long long decoder_done_ms_ = 0;
+    unsigned long long started_ms_ = 0;
+    bool background_ = false;
+    bool page_input_ = false;
+    bool first_pcm_logged_ = false;
     unsigned char tail_[4]{};
     size_t tail_size_ = 0;
 };

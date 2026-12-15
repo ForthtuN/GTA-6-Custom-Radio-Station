@@ -38,6 +38,7 @@ std::map<std::string,int> g_pinned;
 std::deque<std::string> g_queue;              // songs waiting to be cached
 std::string g_downloading;                    // the song being cached right now
 std::string g_playback;                       // reserved by the single foreground player
+unsigned long long g_playback_active_since = 0; // grace starts when this ID's cache job actually starts
 std::atomic<bool> g_cancel_download{false};  // only set for the active ID under g_mu
 std::multimap<std::string,HANDLE> g_retiring_streams; // terminated, but not yet confirmed empty
 // Links added while running (yt_add), read by the setup thread after the ones from youtube.txt.
@@ -487,8 +488,22 @@ std::string cache_file_id(const WIN32_FIND_DATAW& fd)
 void enqueue_cache(const std::vector<std::string>& ids, bool priority)
 {
     if (!g_ready || !g_cache_mb || g_quit) return;
+    std::string first_priority;
+    if (priority) {
+        for (const auto& id : ids) {
+            if (!valid_video_id(id) || id == g_playback) continue;
+            if (id == g_downloading) { first_priority = id; break; }
+            std::wstring cached;
+            if (!yt_cached(id, cached)) { first_priority = id; break; }
+        }
+    }
     auto add = [&](const std::string& id) {
         if (!valid_video_id(id) || id == g_downloading || id == g_playback) return;
+        std::wstring cached;
+        if (yt_cached(id, cached)) {
+            g_queue.erase(std::remove(g_queue.begin(), g_queue.end(), id), g_queue.end());
+            return;
+        }
         auto it = std::find(g_queue.begin(), g_queue.end(), id);
         if (priority) {
             if (it != g_queue.end()) g_queue.erase(it);
@@ -500,6 +515,11 @@ void enqueue_cache(const std::vector<std::string>& ids, bool priority)
     };
     if (priority) for (auto it = ids.rbegin(); it != ids.rend(); ++it) add(*it);
     else for (const auto& id : ids) add(id);
+    // Let foreground lookahead preempt an older background download. Preserve the
+    // current song's own cache transfer and an already-running download of the target.
+    if (!first_priority.empty() && !g_downloading.empty() &&
+        g_downloading != g_playback && g_downloading != first_priority)
+        g_cancel_download = true;
     g_cv.notify_one();
 }
 
@@ -545,6 +565,7 @@ void cacher()
             g_queue.pop_front();
             g_downloading = id;
             g_cancel_download = false;
+            if (g_playback == id) g_playback_active_since = GetTickCount64();
         }
         std::wstring have;
         const bool already_cached = yt_cached(id, have);
@@ -573,6 +594,7 @@ void cacher()
             std::lock_guard<std::mutex> lk(g_mu);
             g_downloading.clear();
             g_cancel_download = false;
+            if (g_playback == id) g_playback_active_since = 0;
         }
         if (!already_cached && yt_cached(id, have)) prune_cache();
     }
@@ -709,7 +731,8 @@ void yt_stop()
     g_ready=false;
     g_started=false;
     std::lock_guard<std::mutex> lk(g_mu);
-    g_queue.clear(); g_playback.clear(); g_downloading.clear(); g_cancel_download=false;
+    g_queue.clear(); g_playback.clear(); g_playback_active_since=0;
+    g_downloading.clear(); g_cancel_download=false;
     for (const auto& entry : g_retiring_streams) CloseHandle(entry.second);
     g_retiring_streams.clear();
     g_prune=g_deferred_prune=false;
@@ -759,8 +782,48 @@ bool yt_claim_playback(const std::string& id)
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_quit) return false;
     g_playback = id;
-    g_queue.erase(std::remove(g_queue.begin(), g_queue.end(), id), g_queue.end());
-    return g_downloading == id || retiring_stream_active(id);
+    if (g_downloading == id) {
+        g_queue.erase(std::remove(g_queue.begin(), g_queue.end(), id), g_queue.end());
+        g_playback_active_since = GetTickCount64();
+        L("youtube: playback path: waiting for active cache prefetch");
+        return true;
+    }
+    auto queued = std::find(g_queue.begin(), g_queue.end(), id);
+    if (retiring_stream_active(id)) {
+        if (queued != g_queue.end()) {
+            g_queue.erase(std::remove(g_queue.begin(), g_queue.end(), id), g_queue.end());
+            g_queue.push_front(id);
+            if (!g_downloading.empty()) g_cancel_download = true;
+            g_cv.notify_one();
+            L("youtube: playback path: queued cache promoted behind retiring stream");
+        } else {
+            L("youtube: playback path: waiting for previous stream exit");
+        }
+        g_playback_active_since = 0;
+        return true;
+    }
+    std::wstring cached;
+    if (yt_cached(id, cached)) {
+        g_queue.erase(std::remove(g_queue.begin(), g_queue.end(), id), g_queue.end());
+        g_playback_active_since = 0;
+        L("youtube: playback path: cache hit");
+        return false;
+    }
+    queued = std::find(g_queue.begin(), g_queue.end(), id);
+    if (queued != g_queue.end()) {
+        // Promote the existing request instead of dropping it and starting a second
+        // yt-dlp stream. The cache worker finishes its current process tree first.
+        g_queue.erase(std::remove(g_queue.begin(), g_queue.end(), id), g_queue.end());
+        g_queue.push_front(id);
+        g_playback_active_since = 0;
+        if (!g_downloading.empty()) g_cancel_download = true;
+        g_cv.notify_one();
+        L("youtube: playback path: queued cache promoted to front");
+        return true;
+    }
+    g_playback_active_since = 0;
+    L("youtube: playback path: direct stream");
+    return false;
 }
 
 bool yt_cache_active(const std::string& id, bool cancel)
@@ -777,6 +840,7 @@ void yt_release_playback(const std::string& id, bool cache_after)
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_playback != id) return;
     g_playback.clear();
+    g_playback_active_since = 0;
     if (cache_after) enqueue_cache({id}, false);
 }
 
@@ -786,19 +850,38 @@ YtHandoff yt_playback_handoff(const std::string& id, unsigned long long elapsed_
     if (cancelled && cancelled()) return YtHandoff::cancelled;
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_quit || g_playback != id || (cancelled && cancelled())) return YtHandoff::cancelled;
-    if (g_downloading == id || retiring_stream_active(id)) {
-        if (g_downloading == id && elapsed_ms >= kYtHandoffGraceMs) g_cancel_download = true;
-        // Never start a second downloader even when Windows cannot confirm exit promptly.
+    const bool retiring = retiring_stream_active(id);
+    if (g_downloading == id || retiring) {
+        const auto active_ms = g_playback_active_since
+            ? GetTickCount64() - g_playback_active_since : 0;
+        if (g_downloading == id &&
+            (active_ms >= kYtHandoffGraceMs || elapsed_ms >= kYtHandoffDeadlineMs))
+            g_cancel_download = true;
+        // The same ID is still owned by a process tree; fail closed at the deadline.
         return elapsed_ms >= kYtHandoffDeadlineMs ? YtHandoff::failed : YtHandoff::waiting;
     }
-    const bool cached = yt_cached(id, path);
+    if (yt_cached(id, path)) {
+        g_queue.erase(std::remove(g_queue.begin(), g_queue.end(), id), g_queue.end());
+        return YtHandoff::cached;
+    }
+    const bool queued = std::find(g_queue.begin(), g_queue.end(), id) != g_queue.end();
+    if (queued) {
+        if (elapsed_ms < kYtHandoffQueueDeadlineMs) return YtHandoff::waiting;
+        // Cacher cannot pop while g_mu is held. Remove the request before permitting
+        // a stream, otherwise it could start a cache downloader for the same ID later.
+        g_queue.erase(std::remove(g_queue.begin(), g_queue.end(), id), g_queue.end());
+        // The older background process should already be retiring. If it is still
+        // active, fail closed instead of starting another network downloader beside it.
+        return g_downloading.empty() ? YtHandoff::stream : YtHandoff::failed;
+    }
     if (cancelled && cancelled()) return YtHandoff::cancelled;
-    return cached ? YtHandoff::cached : YtHandoff::stream;
+    return YtHandoff::stream;
 }
 
 bool PcmProcess::start(const std::string& input, double start_seconds, bool is_page, bool background)
 {
     if (g_quit) return false;
+    const auto started = GetTickCount64();
     // Keep a local decoder alive until a replacement starts. A page-to-page
     // replacement must first stop and retire the old downloader.
     const std::string page_id = is_page ? single_video_id(input) : std::string();
@@ -872,6 +955,10 @@ bool PcmProcess::start(const std::string& input, double start_seconds, bool is_p
     last_read_ms_ = 0;
     decoder_done_ms_ = 0;
     tail_size_ = 0;
+    started_ms_ = started;
+    background_ = background;
+    page_input_ = is_page;
+    first_pcm_logged_ = false;
     return true;
 }
 
@@ -893,6 +980,11 @@ PcmReadResult PcmProcess::read(int16_t* out, size_t frames, const std::function<
         // A pipe can split a stereo s16 frame anywhere. Carry its unfinished bytes across polls.
         tail_size_ = got % 4;
         std::memcpy(tail_, p + got - tail_size_, tail_size_);
+        if (got >= 4 && !background_ && !first_pcm_logged_) {
+            first_pcm_logged_ = true;
+            L("youtube: %s decoder produced first PCM after %llu ms",
+              page_input_ ? "stream" : "cache", GetTickCount64() - started_ms_);
+        }
         if (status == PcmReadStatus::eof && tail_size_) status = PcmReadStatus::failed;
         return {got / 4, status};
     };
@@ -968,6 +1060,9 @@ void PcmProcess::stop()
     empty_since_ = 0;
     last_read_ms_ = 0;
     decoder_done_ms_ = 0;
+    started_ms_ = 0;
+    background_ = false;
+    page_input_ = false;
     tail_size_ = 0;
 }
 

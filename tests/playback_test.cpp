@@ -264,6 +264,275 @@ bool station_switch_handoff(const fs::path& root, const std::vector<std::wstring
     CHECK(WaitForSingleObject(descendant.h, 0) == WAIT_TIMEOUT);
     return true;
 }
+bool queued_cache_promotion(const fs::path& root) {
+    constexpr char old_id[] = "OldVid00001";
+    constexpr char filler_id[] = "FillVid0001";
+    constexpr char next_id[] = "NextVid0001";
+    fake_youtube::Fixture tools;
+    CHECK(tools.start(root, old_id));
+    fake_youtube::H old_process, old_child, next_process, next_child;
+    CHECK(tools.active_tree(old_id, old_process, old_child));
+
+    // Both are queued behind an active older download. The selected ID starts second.
+    fm::yt_prefetch({filler_id});
+    fm::yt_prefetch({next_id});
+    CHECK(fm::yt_downloading(filler_id) && fm::yt_downloading(next_id));
+    CHECK(tools.cache_pid(L"FillVid0001") == 0 && tools.cache_pid(L"NextVid0001") == 0);
+    {
+        std::ofstream expected(tools.tools / L"expect-retired.txt");
+        expected << old_id;
+        CHECK(expected.good());
+    }
+    {
+        std::ofstream earlier(tools.tools / L"expect-priority.txt");
+        earlier << filler_id;
+        CHECK(earlier.good());
+    }
+
+    const std::string page = "https://www.youtube.com/watch?v=" + std::string(next_id);
+    fm::YtSource source(next_id, page, true, 12);
+    CHECK(source.ok && source.await);
+    CHECK(fm::yt_downloading(next_id) && fm::yt_downloading(filler_id));
+    int16_t out[4]{};
+    auto r = source.read_chunk(out, 2, {});
+    CHECK(r.status == fm::PcmReadStatus::again && r.frames == 0);
+
+    // The playback grace is elapsed deterministically. This requests retirement of
+    // OldVid00001 while NextVid0001 remains queued and reserved for foreground.
+    source.await_ms = GetTickCount64() - fm::kYtHandoffGraceMs;
+    r = source.read_chunk(out, 2, {});
+    CHECK(r.status == fm::PcmReadStatus::again && r.frames == 0);
+    CHECK(fake_youtube::until([&] {
+        return tools.cache_pid(L"NextVid0001") != 0 &&
+            tools.grandchild_pid(L"NextVid0001") != 0;
+    }));
+    CHECK(WaitForSingleObject(old_process.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(old_child.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(next_process.h = OpenProcess(SYNCHRONIZE, FALSE,
+          tools.cache_pid(L"NextVid0001")), 0) == WAIT_TIMEOUT);
+    CHECK(WaitForSingleObject(next_child.h = OpenProcess(SYNCHRONIZE, FALSE,
+          tools.grandchild_pid(L"NextVid0001")), 0) == WAIT_TIMEOUT);
+    // While the promoted ID is actively downloading, handoff must keep waiting
+    // rather than applying the original queue-wait grace to this new job.
+    r = source.read_chunk(out, 2, {});
+    CHECK(r.status == fm::PcmReadStatus::again && r.frames == 0);
+    std::ofstream(tools.tools / fake_youtube::finish_flag(L"NextVid0001")).put('x');
+    CHECK(fs::exists(tools.tools / L"priority.ok"));
+    CHECK(!fs::exists(tools.tools / L"priority.flag"));
+    CHECK(!fs::exists(tools.tools / L"overlap.flag"));
+    CHECK(tools.cache_pid(L"FillVid0001") == 0);
+
+    // The promoted downloader must be allowed to finish; handoff waits for its
+    // completed cache file and then the real YtSource starts local-file decoding.
+    CHECK(fake_youtube::until([&] {
+        r = source.read_chunk(out, 2, {});
+        return r.status != fm::PcmReadStatus::again;
+    }));
+    CHECK(r.status == fm::PcmReadStatus::data && r.frames == 2 && out[0] == 1234);
+    CHECK(!source.await && !source.is_page);
+    CHECK(WaitForSingleObject(next_process.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(next_child.h, 0) == WAIT_OBJECT_0);
+    CHECK(!fs::exists(tools.tools / L"priority.flag"));
+    CHECK(!fs::exists(tools.tools / L"overlap.flag"));
+    return true;
+}
+bool queued_station_change_cancels(const fs::path& root, const std::vector<std::wstring>& files) {
+    constexpr char old_id[] = "OldVid00001";
+    constexpr char filler_id[] = "FillVid0001";
+    constexpr char next_id[] = "NextVid0001";
+    fake_youtube::Fixture tools;
+    CHECK(tools.start(root, old_id));
+    fake_youtube::H old_process, old_child;
+    CHECK(tools.active_tree(old_id, old_process, old_child));
+    fm::yt_prefetch({filler_id});
+    fm::yt_prefetch({next_id});
+    CHECK(fm::yt_downloading(next_id));
+
+    fm::RadioEngine engine;
+    struct Stop {
+        fm::RadioEngine& engine;
+        ~Stop() { switch_engine = nullptr; engine.stop(); }
+    } stop{engine};
+    switched = false;
+    switch_engine = &engine;
+    engine.start(switch_log, {{L"Local",""}, {L"Offline Spotify","",false,1},
+                              {L"Offline playlist","fixture",true}}, files, false, 0, 0);
+    engine.set_tracks(2, {{next_id,"Queued next song","",12}});
+    engine.set_clock_running(true);
+    engine.heartbeat();
+    engine.set_playing(true);
+    CHECK(engine.select_station(2));
+    CHECK(fake_youtube::until([&] {
+        engine.heartbeat();
+        return switched.load() && engine.station_index() == 0 &&
+            engine.now_playing().title == "A" && engine.now_playing().pos_s > 0.1;
+    }));
+    // The real worker has switched back to local playback while the selected
+    // YouTube source was waiting on its queued cache reservation.
+    CHECK(WaitForSingleObject(old_process.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(old_child.h, 0) == WAIT_OBJECT_0);
+    CHECK(tools.stream_pid(L"NextVid0001") == 0);
+    CHECK(!fs::exists(tools.tools / L"overlap.flag"));
+    return true;
+}
+bool priority_prefetch_preempts_background(const fs::path& root) {
+    constexpr char active_id[] = "OldVid00001";
+    constexpr char foreground_id[] = "NowVid00001";
+    constexpr char target_id[] = "NextVid0001";
+    fake_youtube::Fixture tools;
+    CHECK(tools.start(root, active_id));
+    fake_youtube::H active, child, target, target_child;
+    CHECK(tools.active_tree(active_id, active, child));
+    // Reserve a different foreground song. The active downloader is background work.
+    CHECK(!fm::yt_claim_playback(foreground_id));
+    {
+        std::ofstream expected(tools.tools / L"expect-retired.txt");
+        expected << active_id;
+        CHECK(expected.good());
+    }
+    fm::yt_prefetch({target_id}, true);
+    CHECK(fm::yt_downloading(target_id));
+    CHECK(fake_youtube::until([&] {
+        return tools.cache_pid(L"NextVid0001") && tools.grandchild_pid(L"NextVid0001");
+    }));
+    CHECK(WaitForSingleObject(active.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(child.h, 0) == WAIT_OBJECT_0);
+    target.h = OpenProcess(SYNCHRONIZE, FALSE, tools.cache_pid(L"NextVid0001"));
+    target_child.h = OpenProcess(SYNCHRONIZE, FALSE, tools.grandchild_pid(L"NextVid0001"));
+    CHECK(target.h && target_child.h);
+    CHECK(WaitForSingleObject(target.h, 0) == WAIT_TIMEOUT);
+    CHECK(WaitForSingleObject(target_child.h, 0) == WAIT_TIMEOUT);
+    CHECK(!fs::exists(tools.tools / L"overlap.flag"));
+    std::ofstream(tools.tools / fake_youtube::finish_flag(L"NextVid0001")).put('x');
+    std::wstring cached;
+    CHECK(fake_youtube::until([&] {
+        return !fm::yt_cache_active(target_id) && fm::yt_cached(target_id, cached);
+    }));
+    CHECK(WaitForSingleObject(target.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(target_child.h, 0) == WAIT_OBJECT_0);
+    return true;
+}
+bool priority_prefetch_preserves_current_song(const fs::path& root) {
+    constexpr char current_id[] = "NowVid00001";
+    constexpr char target_id[] = "NextVid0001";
+    fake_youtube::Fixture tools;
+    CHECK(tools.start(root, current_id));
+    fake_youtube::H current, child;
+    CHECK(tools.active_tree(current_id, current, child));
+    // The active cache belongs to the current foreground song and must continue.
+    CHECK(fm::yt_claim_playback(current_id));
+    fm::yt_prefetch({target_id}, true);
+    CHECK(fm::yt_downloading(target_id));
+    Sleep(150);
+    CHECK(WaitForSingleObject(current.h, 0) == WAIT_TIMEOUT);
+    CHECK(WaitForSingleObject(child.h, 0) == WAIT_TIMEOUT);
+    CHECK(tools.cache_pid(L"NextVid0001") == 0);
+    CHECK(!fs::exists(tools.tools / L"overlap.flag"));
+    return true;
+}
+bool priority_prefetch_skips_cached_target(const fs::path& root) {
+    constexpr char active_id[] = "OldVid00001";
+    constexpr char target_id[] = "NextVid0001";
+    fake_youtube::Fixture tools;
+    CHECK(tools.start(root, active_id));
+    fake_youtube::H active, child;
+    CHECK(tools.active_tree(active_id, active, child));
+    {
+        std::ofstream cached(root / L"cache" / L"NextVid0001.m4a", std::ios::binary);
+        cached.put('x');
+        CHECK(cached.good());
+    }
+    std::wstring path;
+    CHECK(fm::yt_cached(target_id, path));
+    fm::yt_prefetch({target_id}, true);
+    CHECK(!fm::yt_downloading(target_id));
+    // A cache hit must not cancel unrelated background work.
+    Sleep(150);
+    CHECK(WaitForSingleObject(active.h, 0) == WAIT_TIMEOUT);
+    CHECK(WaitForSingleObject(child.h, 0) == WAIT_TIMEOUT);
+    CHECK(tools.cache_pid(L"NextVid0001") == 0);
+    return true;
+}
+bool queued_handoff_deadline_fails_closed(const fs::path& root) {
+    constexpr char old_id[] = "OldVid00001";
+    constexpr char filler_id[] = "FillVid0001";
+    constexpr char next_id[] = "NextVid0001";
+    fake_youtube::Fixture tools;
+    CHECK(tools.start(root, old_id));
+    fake_youtube::H old_process, old_child;
+    CHECK(tools.active_tree(old_id, old_process, old_child));
+    fm::yt_prefetch({filler_id});
+    fm::yt_prefetch({next_id});
+    fm::YtSource source(next_id, "https://www.youtube.com/watch?v=" + std::string(next_id), true, 12);
+    CHECK(source.ok && source.await);
+    source.await_ms = GetTickCount64() - fm::kYtHandoffDeadlineMs;
+    int16_t out[4]{};
+    const auto r = source.read_chunk(out, 2, {});
+    CHECK(r.status == fm::PcmReadStatus::failed && r.frames == 0);
+    CHECK(!fm::yt_downloading(next_id)); // deadline atomically removes the queued reservation
+    CHECK(tools.stream_pid(L"NextVid0001") == 0);
+    // Let the older process finish naturally after the failed foreground wait.
+    // The removed target must never be picked up by the cache worker afterward.
+    std::ofstream(tools.tools / fake_youtube::finish_flag(L"OldVid00001")).put('x');
+    CHECK(fake_youtube::until([&] { return !fm::yt_cache_active(old_id); }));
+    CHECK(WaitForSingleObject(old_process.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(old_child.h, 0) == WAIT_OBJECT_0);
+    Sleep(100);
+    CHECK(tools.cache_pid(L"NextVid0001") == 0);
+    CHECK(tools.stream_pid(L"NextVid0001") == 0);
+    CHECK(!fs::exists(tools.tools / L"overlap.flag"));
+    return true;
+}
+bool queued_cache_grace_falls_back_to_stream(const fs::path& root) {
+    constexpr char old_id[] = "OldVid00001";
+    constexpr char target_id[] = "ActiveVid01";
+    fake_youtube::Fixture tools;
+    CHECK(tools.start(root, old_id));
+    fake_youtube::H old_process, old_child, target_process, target_child;
+    CHECK(tools.active_tree(old_id, old_process, old_child));
+    {
+        std::ofstream expected(tools.tools / L"expect-retired.txt");
+        expected << old_id;
+        CHECK(expected.good());
+    }
+    fm::yt_prefetch({target_id});
+    fm::YtSource source(target_id, "https://www.youtube.com/watch?v=" + std::string(target_id), true, 12);
+    CHECK(source.ok && source.await);
+    int16_t out[4]{};
+    CHECK(fake_youtube::until([&] {
+        return tools.cache_pid(L"ActiveVid01") && tools.grandchild_pid(L"ActiveVid01");
+    }));
+    target_process.h = OpenProcess(SYNCHRONIZE, FALSE, tools.cache_pid(L"ActiveVid01"));
+    target_child.h = OpenProcess(SYNCHRONIZE, FALSE, tools.grandchild_pid(L"ActiveVid01"));
+    CHECK(target_process.h && target_child.h);
+    CHECK(WaitForSingleObject(old_process.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(old_child.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(target_process.h, 0) == WAIT_TIMEOUT);
+    CHECK(WaitForSingleObject(target_child.h, 0) == WAIT_TIMEOUT);
+
+    // The target's own cache grace begins when its worker actually starts.
+    // After that grace, it must retire the cache job before starting page streaming.
+    {
+        std::ofstream expected(tools.tools / L"expect-retired.txt", std::ios::trunc);
+        expected << target_id;
+        CHECK(expected.good());
+    }
+    Sleep(static_cast<DWORD>(fm::kYtHandoffGraceMs + 50));
+    auto r = source.read_chunk(out, 2, {});
+    CHECK(r.status == fm::PcmReadStatus::again && r.frames == 0);
+    CHECK(fake_youtube::until([&] {
+        r = source.read_chunk(out, 2, {});
+        return r.status != fm::PcmReadStatus::again;
+    }));
+    CHECK(r.status == fm::PcmReadStatus::data && r.frames == 2 && out[0] == 1234);
+    CHECK(source.is_page && !source.await);
+    CHECK(WaitForSingleObject(target_process.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(target_child.h, 0) == WAIT_OBJECT_0);
+    CHECK(tools.stream_pid(L"ActiveVid01") != 0);
+    CHECK(!fm::yt_downloading(target_id));
+    CHECK(!fs::exists(tools.tools / L"overlap.flag"));
+    return true;
+}
 bool stream_retirement(const fs::path& root) {
     fake_youtube::Fixture tools;
     CHECK(tools.start(root));
@@ -365,6 +634,13 @@ int wmain(int argc, wchar_t** argv) {
     run("clock Off, library detour holds position and order", clock_off(files, false));
     run("active YouTube source cancellation and handoff", active_source_handoff(root / L"active-youtube"));
     run("station switch while cache source awaits transfer", station_switch_handoff(root / L"switch-youtube", files));
+    run("queued YouTube ID promoted ahead of older cache work", queued_cache_promotion(root / L"queued-youtube"));
+    run("station change cancels while queued YouTube ID awaits cache", queued_station_change_cancels(root / L"queued-cancel-youtube", files));
+    run("priority prefetch preempts background cache during foreground playback", priority_prefetch_preempts_background(root / L"priority-preempt-youtube"));
+    run("priority prefetch preserves current song cache transfer", priority_prefetch_preserves_current_song(root / L"priority-preserve-youtube"));
+    run("priority prefetch skips an already cached target", priority_prefetch_skips_cached_target(root / L"priority-cached-youtube"));
+    run("queued handoff deadline fails closed without streaming or later cache start", queued_handoff_deadline_fails_closed(root / L"queued-deadline-youtube"));
+    run("queued target grace expires before same-ID stream fallback", queued_cache_grace_falls_back_to_stream(root / L"queued-stream-fallback-youtube"));
     run("page backward seek and stop/revisit retire previous downloader", stream_retirement(root / L"retire-youtube"));
     run("active cache completes into local playback", cached_completion(root / L"complete-youtube"));
     return failures ? 1 : 0;
