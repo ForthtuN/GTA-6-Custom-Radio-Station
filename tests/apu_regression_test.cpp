@@ -351,6 +351,7 @@ bool adaptive_refill_recovery() {
     // Sustained clean playback gently returns the policy to the low-latency normal lead.
     s.recovery_lead = grown;
     s.stable_frames = 0;
+    s.refill = false;
     note_stable_playback(s, static_cast<uint32_t>(kStableRecoveryFrames), kLead);
     CHECK(s.recovery_lead == (std::max)(kLead, grown * 3 / 4));
     for (int i = 0; i < 8; ++i)

@@ -267,7 +267,7 @@ void fill(Stream& s, float* out, uint32_t frames, uint32_t ch)
         if (s.cursor < g_flush_at) s.cursor = g_flush_at;   // skipped: the old audio is not played out
         // After running out, wait for a real cushion before resuming. Half the normal lead (175 ms)
         // repeatedly restarted at the edge and caused another underrun almost immediately. The
-        // adaptive target changes only after an underrun; normal playback still starts at kLead.
+// adaptive target changes only after an underrun; normal playback still starts at its normal lead.
         const uint64_t refill_lead = (std::max)(lead, s.recovery_lead);
         if (s.refill && w - s.cursor >= refill_lead) s.refill = false;
         uint32_t i = 0;
