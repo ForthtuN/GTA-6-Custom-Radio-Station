@@ -99,6 +99,16 @@ Mix=https://music.youtube.com/playlist?list=....
 Only download music you have permission to use. See
 https://www.youtube.com/static?template=terms
 
+SoundCloud
+~~~~~~~~~~
+
+SoundCloud links work like YouTube links: add them the same way (Sources >
+YouTube Links > Add copied link) or put them in youtube.txt. A track, a set
+(playlist), or an artist's tracks or likes page each becomes a source on Custom.
+Reading a big set the first time can take a while. Go+ tracks may only play a
+30-second preview, and private links with a secret token aren't supported. See
+https://soundcloud.com/terms-of-use
+
 Spotify
 ~~~~~~~
 
@@ -112,6 +122,8 @@ through Spotify, not the mod. The mod uses Windows media controls.
 - Web player: Audio goes straight through the browser, without the game's
   directional sound or muffling. Leave game audio on for your other sources.
   Volume changes affect the whole browser, so keep other tabs quiet.
+- Microsoft Store and Spotifast: The Spotify app from the Microsoft Store and
+  Spotifast count as the desktop app too.
 
 When you switch sources or close the game normally, the mod restores the mixer
 levels it changed. It respects later manual adjustments.
@@ -140,6 +152,30 @@ Choose what to put on the wheel, then restart the game:
 Custom downloads songs from your server as you play and fetches the next one
 ahead. Plex has a separate cache in cache\plex. Set its size in plex.txt with
 cache_mb (default 2048 MiB).
+
+LYRICS
+------
+
+Turn on Appearance > Show lyrics in Custom Radio Settings. The current synced
+line of the song playing on Custom shows at the bottom of the screen (one line),
+for every source Custom plays. Lyrics come from LRCLIB (https://lrclib.net) and
+are cached in the lyrics folder beside radio.ini: the first play of a song needs
+internet, and a song, ad or stream without synced lyrics shows nothing. The line
+is drawn in its own click-through window, so it stays out of the game's own
+recordings and screenshots.
+
+More options are in radio.ini (restart after editing):
+
+lyrics_x, lyrics_y       horizontal position and top edge, fractions of the window (0.5 = centre)
+lyrics_size              text height, fraction of the window height
+lyrics_color, lyrics_bg  RRGGBB or RRGGBBAA; an alpha of 00 in lyrics_bg draws no bar
+lyrics_shadow            1 = drop shadow
+lyrics_italic, lyrics_weight  slant and thickness (100-900)
+lyrics_note              show the music note before the line
+lyrics_track             show "Title|Artist: " before the line; cut with lyrics_title_chars and lyrics_artist_chars
+lyrics_font              font face name; empty uses Segoe UI for Latin text and Microsoft YaHei UI for other scripts
+lyrics_offset_ms         negative shows the lyrics sooner, positive later
+lyrics_max_chars         cut longer lines (0 = no limit)
 
 CONTROLS
 --------
@@ -214,11 +250,14 @@ Next / previous song   Tap Menu / View    Tap Options / Create  = / -
 Next / previous source Hold Menu / View   Hold Options / Create . / ,
                        for 4 s            for 4 s
 Play / pause           Hold RS for 2 s    Hold R3 for 2 s       P
+Repeat song            Hold X for 2 s     Hold Square for 2 s   [
 Volume up / down       Y / B              Triangle / Circle     0 / 9
 Fast-forward / rewind  RT / LT            R2 / L2               O / U
 
 The keyboard keys work without opening the wheel and fit any keyboard,
-including 60% ones without Pause, Home, End or Page keys.
+including 60% ones without Pause, Home, End or Page keys. Repeat is on [,
+right next to P. Repeat has its own button on controllers, so it never shares
+R3 with play / pause.
 
 A tap changes the song when you let go, so holding never also skips. Change the
 hold times under Controls > Controller - Radio wheel; the controls box shows
@@ -244,7 +283,8 @@ Play songs in order
   if supported. The shuffle shortcut only changes the current session.
 
 Repeat a song
-  Hold R3 on the radio wheel for 2 seconds while the song plays; hold again to
+  Hold R3 on the radio wheel for 2 seconds while the song plays (X on Xbox,
+  Square on PlayStation or [ on keyboard with a controls preset); hold again to
   stop. Advanced > Playback > Repeat times sets how many more times it plays (0 = until you
   stop it). Works on every source but live streams.
 
@@ -340,8 +380,9 @@ installation. Otherwise it chooses 1. If you see No complete VISE install
 detected, choose 1 to install VISE unless your runner provides its own compatible
 loader.
 
-Custom Radio has been tested with VISE 0.4.0 and 0.5.0. If either is already
-working, choose 2 to update just the radio. Other versions may work. If setup
+Custom Radio is built for the newest VISE (0.6.2) and has been tested with VISE
+0.4.0, 0.5.0, 0.5.2 and 0.6.2. If one of these is already working, choose 2 to
+update just the radio. Other versions may work. If setup
 reports an incompatible interface, the radio won't load with that version.
 
 Command-line installs
@@ -358,8 +399,9 @@ Runner compatibility
 
 Windows is the tested platform. The installer recognizes larp.exe (including
 CNF-Larp), larpslop.exe, vodka.exe, vesper.exe, victory.exe, foxhound.exe,
-darner.exe and oceandrive.exe. Detection doesn't guarantee every build works. On
-Nerr, check for an existing input loader before agreeing to replace it.
+darner.exe, oceandrive.exe and SHADDER (engine-v4\shadder-v4-engine.exe; pick
+the SHADDER folder or engine-v4). Detection doesn't guarantee every build works.
+On Nerr, check for an existing input loader before agreeing to replace it.
 
 Frontier
 ~~~~~~~~
@@ -526,8 +568,9 @@ KNOWN LIMITATIONS
 -----------------
 
 - The radio indexes target GTA VI 1.0.2.1. Other game revisions may not work.
-- Linux and Proton support is incomplete. Spotify, YouTube and switching apps can
-  behave differently.
+- Linux and Proton support is incomplete. Spotify needs a small program running next
+  to the game: see plugins\gta6-custom-radio\linux-bridge\README.txt. YouTube and
+  switching apps can behave differently.
 - Some players report brief cuts or crackling. We're investigating.
 - You may hear a moment of the original song before Custom takes over. Nearby Back
   Country radios can lose DJ lines or swap audio with Custom when both play the

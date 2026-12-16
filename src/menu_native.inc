@@ -540,10 +540,15 @@ void NativePane::draft_rows(){
     const std::string title=f->label;
     if(f->key=="station_name"){
         const auto& name=menu.draft;
-        const auto detail="Type a new name or choose Paste name.\n\nEnter: Save\nEsc: Cancel\nBackspace: Delete a character\n\nNew name: "+
+        const auto detail="Type a new name, paste one, or pick characters with Character and Insert character.\n\nEnter: Save\nEsc: Cancel\nBackspace: Delete a character\n\nNew name: "+
             (name.empty()?std::string("(empty)"):name)+"\nCurrent: "+menu.original+"\nDefault: "+f->def;
         action(title,"save",name.empty()?"Enter a name":"Save: "+name,detail);
+        // A controller can't type: pick characters one at a time, as the number fields do.
+        add(current_tab,title,"picker","Character: "+picker_label(picker),detail,
+            NativeRow::choice,picker,backspace_key,true);
+        action(title,"append","Insert character",detail);
         action(title,"paste","Paste name",detail);
+        action(title,"clear","Clear",detail);
         action(title,"cancel","Cancel",detail);
         mark_input();
         return;

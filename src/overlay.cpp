@@ -29,6 +29,11 @@
 void gta6cr_uninstall_size_watch();   // below: the swap chain size watch
 
 namespace fm {
+std::atomic<void (*)()> g_frame_hook{nullptr};
+void overlay_set_frame_hook(void (*hook)()) { g_frame_hook = hook; }
+} // namespace fm
+
+namespace fm {
 namespace {
 
 std::mutex g_mu;
@@ -231,10 +236,10 @@ bool present(HWND wnd, Canvas& c, int x, int y, BYTE opacity=255)
     return ok;
 }
 
-// Draws text through a grayscale mask (GDI can't write alpha): soft shadow, then white
+// Draws text through a grayscale mask (GDI can't write alpha): soft shadow, then the color r,g,b
 // (or the grey `shade`, without the shadow when `shadow` is false).
 void text(Canvas& c, HFONT font, const std::string& s, int x, int y, int align, float fade = 1.f, float shade = 1.f,
-          bool shadow = true)
+          bool shadow = true, float r = 1.f, float g = 1.f, float b = 1.f)
 {
     memset(c.mask, 0, (size_t)c.w * c.h * 4);
     HGDIOBJ of = SelectObject(c.mdc, font);
@@ -252,6 +257,7 @@ void text(Canvas& c, HFONT font, const std::string& s, int x, int y, int align, 
     for (int pass = shadow ? 0 : 1; pass < 2; ++pass) {
         const int ox = pass == 0 ? sh : 0, oy = pass == 0 ? sh : 0;
         const float v = pass == 0 ? 0.f : shade, k = (pass == 0 ? 0.6f : 1.f) * fade;
+        const float cr = pass == 0 ? 0.f : v * r, cg = pass == 0 ? 0.f : v * g, cb = pass == 0 ? 0.f : v * b;
         for (int yy = std::max(0, ty); yy < std::min(c.h, ty + th); ++yy) {
             const int dy = yy + oy;
             if (dy < 0 || dy >= c.h) continue;
@@ -260,7 +266,7 @@ void text(Canvas& c, HFONT font, const std::string& s, int x, int y, int align, 
                 if (dx < 0 || dx >= c.w) continue;
                 const uint32_t m = c.mask[yy * c.w + xx];
                 const uint32_t cov = std::max({m & 0xFF, (m >> 8) & 0xFF, (m >> 16) & 0xFF});
-                if (cov) blend(c.px[dy * c.w + dx], v, v, v, k * cov / 255.f);
+                if (cov) blend(c.px[dy * c.w + dx], cr, cg, cb, k * cov / 255.f);
             }
         }
     }
@@ -313,15 +319,17 @@ void run()
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"GTA6CR_Overlay";
     RegisterClassW(&wc);
-    HWND wnd=nullptr, pnl=nullptr, srcw=nullptr, npw=nullptr;
+    HWND wnd=nullptr, pnl=nullptr, srcw=nullptr, npw=nullptr, lyw=nullptr;
     uint64_t repair_at=0;
     hud::Route last_route=hud::Route::waiting;
     uint64_t report_at=0;
-    Canvas pcanvas, scanvas, ncanvas;
-    HFONT pfont = nullptr, tfont = nullptr, hfont = nullptr, label_font = nullptr;
-    int pfont_px = 0;
-    bool pvis = false, svis = false, nvis = false;
-    std::string pkey, skey, nkey;
+    Canvas pcanvas, scanvas, ncanvas, lcanvas;
+    HFONT pfont = nullptr, tfont = nullptr, hfont = nullptr, label_font = nullptr, lyfont = nullptr, lynfont = nullptr;
+    int pfont_px = 0, lyfont_px = 0, lyfont_weight = -1, lynfont_px = 0;
+    bool lyfont_italic = false, lynfont_italic = false;
+    std::wstring lyfont_face;
+    bool pvis = false, svis = false, nvis = false, lvis = false;
+    std::string pkey, skey, nkey, lkey;
 
     Canvas canvas;
     HFONT font = nullptr;
@@ -350,7 +358,7 @@ void run()
             const auto next=game && game_candidate(game) ? game : static_cast<HWND>(overlay_game_window());
             if(game!=next){
                 game=next;
-                pkey.clear();nkey.clear();skey.clear();last_key.clear();
+                pkey.clear();nkey.clear();skey.clear();lkey.clear();last_key.clear();
             }
             auto repair=[&](HWND& window,bool& shown,std::string& key){
                 if(window && GetWindowThreadProcessId(window,nullptr)==GetCurrentThreadId())return;
@@ -359,10 +367,10 @@ void run()
                 key.clear();
             };
             repair(wnd,visible,last_key);repair(pnl,pvis,pkey);
-            repair(srcw,svis,skey);repair(npw,nvis,nkey);
-            if(g_log && (!repair_at || !wnd || !pnl || !srcw || !npw))
-                g_log("radio HUD: overlay windows bar=%d controls=%d note=%d track=%d",
-                      !!wnd,!!pnl,!!srcw,!!npw);
+            repair(srcw,svis,skey);repair(npw,nvis,nkey);repair(lyw,lvis,lkey);
+            if(g_log && (!repair_at || !wnd || !pnl || !srcw || !npw || !lyw))
+                g_log("radio HUD: overlay windows bar=%d controls=%d note=%d track=%d lyric=%d",
+                      !!wnd,!!pnl,!!srcw,!!npw,!!lyw);
             repair_at=now+2000;
         }
         if(game && !game_candidate(game))game=nullptr;
@@ -502,6 +510,77 @@ void run()
                 svis = true;
             }
         }
+        // Lyrics: one line in its own click-through window (bottom-centre by default). Drawn even when
+        // the radio wheel (and its bar) is closed. The VISE overlay's fonts only carry Latin glyphs, so
+        // the line uses GDI, which also renders CJK text.
+        const bool lyr = have && !IsIconic(game) && fg_pid == GetCurrentProcessId() && lyw && s.lyric_show &&
+                         !s.lyric_text.empty();
+        if (!lyr) {
+            if (lvis) { ShowWindow(lyw, SW_HIDE); lvis = false; lkey.clear(); }
+        } else {
+            const std::string& t = s.lyric_text;
+            const int lpx = std::max(12, (int)std::lround(rc.bottom * s.lyric_size));
+            const bool cjk = std::any_of(t.begin(), t.end(), [](unsigned char c) { return c >= 0x80; });
+            std::wstring face = cjk ? std::wstring(L"Microsoft YaHei UI") : std::wstring(L"Segoe UI");
+            if (!s.lyric_font.empty()) face = hud_text(s.lyric_font);
+            if (lpx != lyfont_px || !lyfont || face != lyfont_face || s.lyric_weight != lyfont_weight ||
+                s.lyric_italic != lyfont_italic) {
+                if (lyfont) DeleteObject(lyfont);
+                lyfont = CreateFontW(-lpx, 0, 0, 0, s.lyric_weight, s.lyric_italic ? TRUE : FALSE, 0, 0, DEFAULT_CHARSET,
+                                     OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face.c_str());
+                lyfont_px = lpx;
+                lyfont_face = face;
+                lyfont_weight = s.lyric_weight;
+                lyfont_italic = s.lyric_italic;
+                lkey.clear();
+            }
+            const bool note = s.lyric_note;
+            if (note && (lpx != lynfont_px || !lynfont || s.lyric_italic != lynfont_italic)) {
+                if (lynfont) DeleteObject(lynfont);
+                lynfont = CreateFontW(-lpx, 0, 0, 0, FW_NORMAL, s.lyric_italic ? TRUE : FALSE, 0, 0, DEFAULT_CHARSET,
+                                      OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH,
+                                      L"Segoe UI Symbol");
+                lynfont_px = lpx;
+                lynfont_italic = s.lyric_italic;
+                lkey.clear();
+            }
+            const SIZE ts = text_extent(lyfont, t);
+            const SIZE nts = note ? text_extent(lynfont, "\xE2\x99\xAA") : SIZE{0, 0};
+            const int gap = note ? std::max(2, (int)std::lround(lpx * 0.25f)) : 0;
+            const int padx = std::max(2, (int)std::lround(lpx * 0.45f)), pady = std::max(1, (int)std::lround(lpx * 0.22f));
+            const int w = ts.cx + nts.cx + gap + padx * 2, h = std::max(ts.cy, nts.cy) + pady * 2;
+            const int cx = org.x + (int)std::lround(s.lyric_x * rc.right);
+            const int ty = org.y + (int)std::lround(s.lyric_y * rc.bottom);
+            const int x = cx - w / 2, y = ty;
+            const std::string key = t + "|" + std::to_string((int)note) + "|" + std::to_string(x) + "," + std::to_string(y) + "," +
+                                    std::to_string(w) + "x" + std::to_string(h) + "|" +
+                                    std::to_string((int)s.lyric_color[0]) + "," + std::to_string((int)s.lyric_color[1]) +
+                                    "," + std::to_string((int)s.lyric_color[2]) + "," +
+                                    std::to_string((int)s.lyric_color[3]) + "|" +
+                                    std::to_string((int)s.lyric_bg[0]) + "," + std::to_string((int)s.lyric_bg[1]) + "," +
+                                    std::to_string((int)s.lyric_bg[2]) + "," + std::to_string((int)s.lyric_bg[3]) +
+                                    "|" + std::to_string((int)s.lyric_shadow);
+            if (key != lkey && lcanvas.resize(w, h)) {
+                memset(lcanvas.px, 0, (size_t)w * h * 4);
+                if (s.lyric_bg[3])
+                    fill_rect(lcanvas, 0, 0, (float)w, (float)h, s.lyric_bg[0] / 255.f, s.lyric_bg[1] / 255.f,
+                              s.lyric_bg[2] / 255.f, s.lyric_bg[3] / 255.f);
+                const float ca = s.lyric_color[3] / 255.f;
+                const float cr = s.lyric_color[0] / 255.f, cg = s.lyric_color[1] / 255.f, cb = s.lyric_color[2] / 255.f;
+                int tx = padx;
+                if (note && nts.cx) {
+                    text(lcanvas, lynfont, "\xE2\x99\xAA", tx + nts.cx / 2, h / 2, 2, ca, 1.f, s.lyric_shadow, cr, cg, cb);
+                    tx += nts.cx + gap;
+                }
+                text(lcanvas, lyfont, t, tx + ts.cx / 2, h / 2, 2, ca, 1.f, s.lyric_shadow, cr, cg, cb);
+                if (present(lyw, lcanvas, x, y)) lkey = key;
+                else lkey.clear();
+            }
+            if (!lvis) {
+                SetWindowPos(lyw, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                lvis = true;
+            }
+        }
         if (!show || (playlist && cards.controls.w>0 && cards.controls.h>0)) {
             if (visible) { ShowWindow(wnd, SW_HIDE); visible = false; last_key.clear(); }
             continue;
@@ -571,6 +650,7 @@ void run()
     pcanvas.free();
     scanvas.free();
     ncanvas.free();
+    lcanvas.free();
     if (font) DeleteObject(font);
     if (pfont) DeleteObject(pfont);
     if (hfont) DeleteObject(hfont);
@@ -579,7 +659,10 @@ void run()
     if (pnl) DestroyWindow(pnl);
     if (srcw) DestroyWindow(srcw);
     if (npw) DestroyWindow(npw);
+    if (lyw) DestroyWindow(lyw);
     DestroyWindow(wnd);
+    if (lyfont) DeleteObject(lyfont);
+    if (lynfont) DeleteObject(lynfont);
 }
 
 } // namespace
@@ -645,6 +728,7 @@ std::atomic<HWND> g_sc_game{nullptr};
 
 HRESULT STDMETHODCALLTYPE size_present(IDXGISwapChain* sc, UINT sync, UINT flags)
 {
+    if (const auto hook = fm::g_frame_hook.load()) hook();
     __try {
         DXGI_SWAP_CHAIN_DESC d{};
         const HWND game = g_sc_game.load();
@@ -661,8 +745,26 @@ HRESULT STDMETHODCALLTYPE size_present(IDXGISwapChain* sc, UINT sync, UINT flags
     return prev ? prev(sc, sync, flags) : S_OK;
 }
 
+// Wine's own files carry a mark right after the DOS header.
+bool wine_made(const wchar_t* name)
+{
+    const auto* m = reinterpret_cast<const char*>(GetModuleHandleW(name));
+    return m && !std::memcmp(m + 0x40, "Wine builtin DLL", 16);
+}
+
+// Wine can run with DXVK's dxgi.dll next to its own d3d11.dll (a setup for Direct3D 12 games). The two don't work
+// together: creating the device below crashes the game.
+bool mixed_direct3d()
+{
+    return wine_made(L"d3d11.dll") != wine_made(L"dxgi.dll");
+}
+
 void install_size_watch()
 {
+    if (mixed_direct3d()) {
+        if (fm::g_log) fm::g_log("bar: Direct3D 11 and DXGI come from different places here; the bars follow the window");
+        return;
+    }
     WNDCLASSW wc{};
     wc.lpfnWndProc = DefWindowProcW;
     wc.hInstance = GetModuleHandleW(nullptr);
@@ -724,6 +826,7 @@ uint32_t load_ui_font(const fm::UiBridge* b, int px,const char* theme=nullptr)
 
 bool bridge_draw(const fm::UiBridge* b)
 {
+    if (const auto hook = fm::g_frame_hook.load()) hook();
     fm::OverlayState s;
     {
         std::lock_guard<std::mutex> lk(fm::g_mu);
@@ -731,6 +834,14 @@ bool bridge_draw(const fm::UiBridge* b)
     }
     if(!b->draw_rect || (!b->draw_text &&
        (b->size<offsetof(fm::UiBridge,draw_text_ex)+sizeof(void*) || !b->draw_text_ex)))return false;
+    // VISE reads fonts from its scripts folder only, and only with vise-luau installed. Without them the text comes in a
+    // tiny bitmap font. Under Wine the HUD's own windows work well, so they take over.
+    static const bool readable = !wine_made(L"ntdll.dll") || load_ui_font(b, 16);
+    if (!readable) {
+        static std::atomic<bool> said{false};
+        if (fm::g_log && !said.exchange(true)) fm::g_log("radio HUD: VISE can't read the HUD's fonts here; the HUD uses its own windows");
+        return false;
+    }
     if(fm::g_reload_fonts.exchange(false)){
         g_font_times_px=g_font_ctl_px=g_font_np_px=0;
         g_bridge_game=nullptr;

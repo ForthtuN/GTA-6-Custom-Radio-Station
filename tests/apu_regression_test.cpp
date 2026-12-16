@@ -232,6 +232,7 @@ void reset_feed() {
     std::lock_guard<std::mutex> ring(g_ring_mu);
     std::fill(g_ring.begin(), g_ring.end(), 0.0f);
     g_written = g_flush_at = 0;
+    g_hand_cursor = g_hand_ms = 0;
     g_in_rate = 0;
     g_in_pos = 1.0;
     g_feed_limiter.reset();

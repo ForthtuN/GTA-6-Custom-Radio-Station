@@ -440,10 +440,31 @@ bool ensure_tools()
     return ok;
 }
 
+bool all_digits(const std::string& s) { return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos; }
+
+// A SoundCloud entry: its "sc-" id (from its id, or the number in an api.soundcloud.com/tracks/ link);
+// empty when it isn't one, or has no track number.
+bool soundcloud_entry(const Json& j)
+{
+    const std::string key = j.s("ie_key").empty() ? j.s("extractor_key") : j.s("ie_key");
+    return key.rfind("Soundcloud", 0) == 0 || j.s("url").find("soundcloud.com") != std::string::npos ||
+           j.s("webpage_url").find("soundcloud.com") != std::string::npos;
+}
+std::string soundcloud_id(const Json& j)
+{
+    std::string n = j.s("id");
+    if (!all_digits(n)) {
+        const std::string u = j.s("url");
+        const size_t at = u.find("/tracks/");
+        n = at == std::string::npos ? std::string() : u.substr(at + 8, u.find_first_not_of("0123456789", at + 8) - (at + 8));
+    }
+    return all_digits(n) ? "sc-" + n : std::string();
+}
+
 YtTrack track_from(const Json& j)
 {
     YtTrack t;
-    t.id = j.s("id");
+    t.id = soundcloud_entry(j) ? soundcloud_id(j) : j.s("id");
     t.title = j.s("title");
     t.duration = j.n("duration");
     if (!std::isfinite(t.duration) || t.duration < 0) t.duration = 0;
@@ -481,20 +502,29 @@ bool valid_track_title(const std::string& title)
            trimmed != "[Unavailable video]";
 }
 
-std::vector<YtTrack> list(const std::string& url, std::string* name = nullptr)
+bool valid_remote_id(const std::string& id) { return valid_video_id(id) || soundcloud_track(id); }
+
+std::vector<YtTrack> list(const std::string& url, std::string* name = nullptr, bool full = false)
 {
     std::vector<YtTrack> out;
     std::string json;
     DWORD code = 1;
-    run(ytdlp_cmd(L"--flat-playlist -J " + q(widen(url))), json, 180000, &code);
+    // full: every song's own page too (slow). A SoundCloud set lists only track numbers without it.
+    run(ytdlp_cmd((full ? L"-i -J " : L"--flat-playlist -J ") + q(widen(url))), json, full ? 900000 : 180000, &code);
     Json root;
     JsonParser ps{json.data(), json.data() + json.size()};
     if (json.empty() || !ps.value(root) || root.kind != Json::Obj) return out;
     if (name) *name = root.s("title");
+    bool untitled = false;
     auto add = [&](const Json& e) {
-        if (e.kind != Json::Obj || !valid_track_title(e.s("title"))) return;
+        if (e.kind != Json::Obj) return;
         YtTrack t = track_from(e);
-        if (valid_video_id(t.id) && valid_track_title(t.title)) out.push_back(std::move(t));
+        if (soundcloud_track(t.id)) {
+            untitled = untitled || t.title.empty();
+            if (t.title.empty() || valid_track_title(t.title)) out.push_back(std::move(t));
+        } else if (valid_video_id(t.id) && valid_track_title(e.s("title")) && valid_track_title(t.title)) {
+            out.push_back(std::move(t));
+        }
     };
     if (const Json* entries = root.get("entries"); entries && entries->kind == Json::Arr) {
         for (const Json& e : entries->arr) {
@@ -502,6 +532,16 @@ std::vector<YtTrack> list(const std::string& url, std::string* name = nullptr)
         }
     } else {
         add(root);
+    }
+    if (untitled && !full && !g_quit) {
+        L("youtube: SoundCloud only gave track numbers for %s; reading each song's name (takes a while for a big set)",
+          url.c_str());
+        std::string full_name;
+        auto named = list(url, &full_name, true);
+        if (!named.empty()) {
+            if (name && !full_name.empty()) *name = full_name;
+            return named;
+        }
     }
     return out;
 }
@@ -512,12 +552,13 @@ std::string cache_file_id(const WIN32_FIND_DATAW& fd)
 {
     if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return {};
     const auto n = narrow(fd.cFileName);
-    if (n.size() < 13 || n[11] != '.' || !valid_video_id(n.substr(0, 11))) return {};
-    auto ext = n.substr(12);
+    const auto dot = n.find('.');
+    if (dot == std::string::npos || !valid_remote_id(n.substr(0, dot))) return {};
+    auto ext = n.substr(dot + 1);
     for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     if (ext != "webm" && ext != "m4a" && ext != "mp4" && ext != "opus" &&
         ext != "ogg" && ext != "mp3" && ext != "aac") return {};
-    return n.substr(0, 11);
+    return n.substr(0, dot);
 }
 
 // g_mu held. First ID in a priority request comes first; existing active/reserved work
@@ -528,14 +569,14 @@ void enqueue_cache(const std::vector<std::string>& ids, bool priority)
     std::string first_priority;
     if (priority) {
         for (const auto& id : ids) {
-            if (!valid_video_id(id) || id == g_playback) continue;
+            if (!valid_remote_id(id) || id == g_playback) continue;
             if (id == g_downloading) { first_priority = id; break; }
             std::wstring cached;
             if (!yt_cached(id, cached)) { first_priority = id; break; }
         }
     }
     auto add = [&](const std::string& id) {
-        if (!valid_video_id(id) || id == g_downloading || id == g_playback) return;
+        if (!valid_remote_id(id) || id == g_downloading || id == g_playback) return;
         std::wstring cached;
         if (yt_cached(id, cached)) {
             g_queue.erase(std::remove(g_queue.begin(), g_queue.end(), id), g_queue.end());
@@ -558,7 +599,7 @@ void enqueue_cache(const std::vector<std::string>& ids, bool priority)
             std::find(g_queue.begin(), g_queue.end(), g_playback) != g_queue.end();
         const size_t limit = reserved_queued ? 3 : 4;
         for (const auto& id : ids) {
-            if (!valid_video_id(id) || id == g_playback || id == g_downloading) continue;
+            if (!valid_remote_id(id) || id == g_playback || id == g_downloading) continue;
             std::wstring cached;
             if (yt_cached(id, cached)) {
                 g_queue.erase(std::remove(g_queue.begin(), g_queue.end(), id), g_queue.end());
@@ -666,7 +707,7 @@ std::string next_preload()
             gen = g_pre.gen;
         }
         std::wstring have;
-        bool skip = !valid_video_id(id) || plex_track(id);
+        bool skip = !valid_remote_id(id) || plex_track(id);
         {
             std::lock_guard<std::mutex> lk(g_mu);
             skip = skip || g_pre.failed.count(id);
@@ -743,8 +784,8 @@ void cacher()
         const auto t0 = GetTickCount64();
         if (!already_cached && !old_stream && !g_quit && !g_cancel_download) {
             std::string out;
-            run(ytdlp_cmd(L"-f bestaudio/best --no-playlist --no-mtime -o " + q(g_cache + L"\\%(id)s.%(ext)s") + L" " +
-                          q(L"https://www.youtube.com/watch?v=" + widen(id))),
+            run(ytdlp_cmd(L"-f bestaudio/best --no-playlist --no-mtime -o " + q(g_cache + L"\\" + widen(id) + L".%(ext)s") + L" " +
+                          q(widen(yt_page_url(id)))),
                 out, 600000, &code, &g_cancel_download);
         }
         {
@@ -771,6 +812,11 @@ void cacher()
 // The video id of a link to one video (watch?v=..., youtu.be/..., /shorts/...); empty for a playlist.
 std::string single_video_id(const std::string& url)
 {
+    constexpr const char* sc = "https://api.soundcloud.com/tracks/";
+    if (url.rfind(sc, 0) == 0) {
+        const std::string id = "sc-" + url.substr(strlen(sc));
+        return soundcloud_track(id) ? id : std::string();
+    }
     if (url.find("list=") != std::string::npos) return {};
     size_t at = std::string::npos;
     for (const char* k : {"?v=", "&v=", "youtu.be/", "/shorts/"})
@@ -912,6 +958,12 @@ void yt_start(LogFn log, const YtConfig& cfg, std::vector<std::string> urls,
 
 bool yt_started() { return g_started; }
 
+std::string yt_page_url(const std::string& id)
+{
+    if (soundcloud_track(id)) return "https://api.soundcloud.com/tracks/" + id.substr(3);
+    return "https://www.youtube.com/watch?v=" + id;
+}
+
 void yt_add(const std::string& url, std::function<void(std::vector<YtTrack>, std::string)> done, bool retry_tools)
 {
     {
@@ -952,7 +1004,7 @@ bool yt_tools_ready() { return g_ready; }
 bool yt_cached(const std::string& id, std::wstring& path)
 {
     if (plex_track(id)) return plex_cached(id, path);
-    if (!valid_video_id(id) || g_cache.empty()) return false;
+    if (!valid_remote_id(id) || g_cache.empty()) return false;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((g_cache + L"\\" + widen(id) + L".*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return false;
@@ -970,7 +1022,7 @@ bool yt_cached(const std::string& id, std::wstring& path)
 bool yt_downloading(const std::string& id)
 {
     if (plex_track(id)) return plex_downloading(id);
-    if (!valid_video_id(id) || !g_ready) return false;
+    if (!valid_remote_id(id) || !g_ready) return false;
     std::lock_guard<std::mutex> lk(g_mu);
     return g_downloading == id || std::find(g_queue.begin(), g_queue.end(), id) != g_queue.end();
 }
@@ -987,7 +1039,7 @@ void yt_prefetch(const std::vector<std::string>& ids, bool priority)
 
 bool yt_claim_playback(const std::string& id)
 {
-    if (!valid_video_id(id)) return false;
+    if (!valid_remote_id(id)) return false;
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_quit) return false;
     g_playback = id;
@@ -1037,7 +1089,7 @@ bool yt_claim_playback(const std::string& id)
 
 bool yt_cache_active(const std::string& id, bool cancel)
 {
-    if (!valid_video_id(id)) return false;
+    if (!valid_remote_id(id)) return false;
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_downloading != id) return false;
     if (cancel && g_playback == id) g_cancel_download = true;
@@ -1095,7 +1147,7 @@ bool PcmProcess::start(const std::string& input, double start_seconds, bool is_p
     // replacement must first stop and retire the old downloader.
     const std::string page_id = is_page ? single_video_id(input) : std::string();
     if (is_page) {
-        if (!valid_video_id(page_id) || download_) return false;
+        if (!valid_remote_id(page_id) || download_) return false;
         std::lock_guard<std::mutex> lk(g_mu);
         if (g_quit || g_playback != page_id || g_downloading == page_id ||
             retiring_stream_active(page_id)) return false;

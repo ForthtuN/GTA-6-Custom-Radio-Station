@@ -192,7 +192,8 @@ std::string link_url(const std::string &line) {
     auto a = slash + 3, b = url.find('/', a);
     if (b == url.npos || b + 1 == url.size() ||
         !oneof(lower(url.substr(a, b - a)),
-               "youtube.com|www.youtube.com|music.youtube.com|m.youtube.com|youtu.be|www.youtu.be"))
+               "youtube.com|www.youtube.com|music.youtube.com|m.youtube.com|youtu.be|www.youtu.be|"
+               "soundcloud.com|www.soundcloud.com|m.soundcloud.com|on.soundcloud.com"))
         return {};
     if (url.find_first_of("\\\"'<>|") != url.npos ||
         std::any_of(url.begin(), url.end(), [](unsigned char c) { return c < 32; }))
@@ -220,6 +221,13 @@ std::string youtube_identity(const std::string &url) {
     };
     auto id=[](const std::string &s){return !s.empty() && s.find_first_not_of(
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")==s.npos;};
+    // SoundCloud: an artist, track, set or likes page; the path names it (soundcloud.com/artist/sets/name).
+    if (host.ends_with("soundcloud.com")) {
+        auto p=lower(path);
+        while (p.size()>1 && p.back()=='/') p.pop_back();
+        if (p.size()<2) return {};
+        return (host=="on.soundcloud.com" ? "https://on.soundcloud.com" : "https://soundcloud.com")+p;
+    }
     const bool short_host=host=="youtu.be" || host=="www.youtu.be";
     const bool deep=path.starts_with("/shorts/") || path.starts_with("/embed/") || path.starts_with("/live/");
     if (!short_host && !deep && path!="/watch" && path!="/playlist") return {};
@@ -282,10 +290,11 @@ bool replace_file(const std::filesystem::path &p, const std::string &old, const 
     }
     return true;
 }
-// Shuffle, repeat and Custom on/off stay yours under every preset: assign them any time.
+// Shuffle, Custom on/off and the anytime controller repeat stay yours under every preset: assign
+// them any time. The presets set Repeat on the wheel (X / Square) and on the keyboard ([).
 static bool kept_by_user(const std::string &key) {
     return key == "key_shuffle" || key == "pad_shuffle" || key == "key_toggle" || key == "pad_toggle" ||
-           key == "key_repeat" || key == "pad_repeat" || key == "pad_wheel_hold_repeat";
+           key == "pad_repeat";
 }
 const std::vector<std::string> &binding_keys() {
     static const std::vector<std::string> keys = [] {
@@ -305,7 +314,8 @@ bool preset_binding(const std::string &key) {
 // Controller presets are for the game's hold D-pad Left wheel: the left thumb holds LEFT, so no
 // other D-pad direction is reachable, and the bumpers change stations on the open wheel. Wheel
 // actions sit under the right thumb: Menu / Options and View / Create for songs (tap) and sources
-// (hold), face buttons for volume, R3 held for play / pause. Never the D-pad, the
+// (hold), Y / B for volume, X / Square held for repeat, R3 held for play / pause. Repeat has its
+// own button so it never shares R3 with play / pause. Never the D-pad, the
 // bumpers, L3, or A / Cross (it turns the radio on and off on the open wheel); triggers stay the
 // fixed seek controls.
 // "Anytime" controller shortcuts stay unassigned: with the wheel closed they would fire while
@@ -319,11 +329,12 @@ const std::vector<ControlsPreset> &controls_presets() {
         const std::vector<std::pair<std::string, std::string>> pad = {
             {"pad_wheel_next_track", "START"}, {"pad_wheel_prev_track", "BACK"}, {"pad_wheel_vol_up", "Y"},
             {"pad_wheel_vol_down", "B"}, {"pad_wheel_hold_next_source", "START"},
-            {"pad_wheel_hold_prev_source", "BACK"}, {"pad_wheel_pause", "RS"}};
+            {"pad_wheel_hold_prev_source", "BACK"}, {"pad_wheel_pause", "RS"}, {"pad_wheel_hold_repeat", "X"}};
         const std::vector<std::pair<std::string, std::string>> keys = {
             // Fits a 60% keyboard (no Pause, Home, End, Page or arrow keys) and stays clear of the
             // Vodka runner's keys. Songs on = / - and sources on . / , as GTA V's song and station keys.
-            {"key_pause", "P"}, {"key_next_track", "="}, {"key_prev_track", "-"},
+            // Repeat on [, right of P (play / pause): a base-layer key on every 60% board.
+            {"key_pause", "P"}, {"key_repeat", "["}, {"key_next_track", "="}, {"key_prev_track", "-"},
             {"key_vol_up", "0"}, {"key_vol_down", "9"}, {"key_scrub_fwd", "O"}, {"key_scrub_back", "U"},
             {"key_next_source", "."}, {"key_prev_source", ","}};
         auto both = pad;
@@ -336,7 +347,8 @@ const std::vector<ControlsPreset> &controls_presets() {
             {"dualsense",
              {{"pad_wheel_next_track", "OPTIONS"}, {"pad_wheel_prev_track", "CREATE"}, {"pad_wheel_vol_up", "TRIANGLE"},
               {"pad_wheel_vol_down", "CIRCLE"}, {"pad_wheel_hold_next_source", "OPTIONS"},
-              {"pad_wheel_hold_prev_source", "CREATE"}, {"pad_wheel_pause", "R3"}}},
+              {"pad_wheel_hold_prev_source", "CREATE"}, {"pad_wheel_pause", "R3"},
+              {"pad_wheel_hold_repeat", "SQUARE"}}},
             {"keyboard", keys},
         };
         std::vector<ControlsPreset> out;

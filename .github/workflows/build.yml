@@ -30,14 +30,24 @@ jobs:
           }
           "playlist_only=$($only.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
-      - name: Get stable VISE SDK (v0.4.0)
+      # Build with the newest VISE release (v0.6.2, ABI 1.7). The plugin still runs on older VISE:
+      # it checks for the ABI 1.1 table itself and uses newer host functions only when they are there.
+      - name: Get VISE SDK (v0.6.2)
         uses: actions/checkout@v4
         with:
           repository: letilav0/VISE
-          # Pin the release commit, not the development branch: runners ship ABI 1.1.
-          ref: 2f4381534b6f142341bb7283e406e90b96cc3905
+          # Pin the release commit, not the development branch.
+          ref: 2c79b964d7799eef87dc4c94451d9b6f638dc7eb
           persist-credentials: false
           path: vise-sdk-src
+
+      - name: Get VISE 0.4.0 (oldest supported host)
+        uses: actions/checkout@v4
+        with:
+          repository: letilav0/VISE
+          ref: 2f4381534b6f142341bb7283e406e90b96cc3905
+          persist-credentials: false
+          path: vise-040-src
 
       - name: Install VISE SDK
         run: |
@@ -50,28 +60,18 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/heads/migration/') }}
         shell: pwsh
         run: |
-          cmake -S tests -B build/pause -A x64 -T v143 -DGTA6CR_VISE_SOURCE="$env:GITHUB_WORKSPACE/vise-sdk-src"
+          cmake -S tests -B build/pause -A x64 -T v143 -DGTA6CR_VISE_SOURCE="$env:GITHUB_WORKSPACE/vise-040-src"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build/pause --config Release --target gta6cr_vise_pause_contract --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/pause/Release/gta6cr_vise_pause_contract.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-      # Test the new callback path without raising the plugin's ABI 1.1 minimum.
-      - name: Get VISE 0.5.0 offline host
-        if: ${{ !startsWith(github.ref, 'refs/heads/migration/') }}
-        uses: actions/checkout@v4
-        with:
-          repository: letilav0/VISE
-          ref: 64e08a19a3322dfa526a4c59d3ff502d7c775131
-          persist-credentials: false
-          path: vise-pause-src
-
-      - name: VISE 0.5.0 pause menu API
-        if: ${{ !startsWith(github.ref, 'refs/heads/migration/') }}
+      # The pause menu callbacks against the newest VISE host (v0.6.2).
+      - name: VISE 0.6.2 pause menu API
         shell: pwsh
         run: |
-          cmake -S tests -B build/pause-api -A x64 -T v143 -DGTA6CR_VISE_SOURCE="$env:GITHUB_WORKSPACE/vise-pause-src"
+          cmake -S tests -B build/pause-api -A x64 -T v143 -DGTA6CR_VISE_SOURCE="$env:GITHUB_WORKSPACE/vise-sdk-src"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build/pause-api --config Release --target gta6cr_vise_pause_api --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -170,7 +170,7 @@ int main(int argc, char **argv) {
     T(values(cfg).at("playlist_mode")=="0");
     T(field("pause_when_unfocused")->label=="Pause when unfocused" && field("pause_when_unfocused")->def=="0");
     T(values(cfg).at("radio_clock")=="1" && values(cfg).at("pause_when_unfocused")=="0");
-    T(keys.size() == 105 && !keys.count("pad_scrub_hold"));
+    T(keys.size() == 106 && !keys.count("pad_scrub_hold"));
     T(keys.count("key_add_youtube") == 0 && keys.count("pad_add_youtube") == 0);
     T(field("now_playing") && field("now_playing")->def == "1" && valid(*field("now_playing"), "2"));
     T(field("now_playing_x")->tier == Tier::ini && field("now_playing_y")->tier == Tier::ini);
@@ -249,13 +249,13 @@ int main(int argc, char **argv) {
         size_t bindings = 0;
         for (auto &f : fields()) bindings += f.kind == "key" || f.kind == "pad";
         T(bindings == 31);
-        // Shuffle and Custom on/off stay the user's own under every preset.
-        for (const char *kept : {"key_shuffle", "pad_shuffle", "key_toggle", "pad_toggle", "key_repeat", "pad_repeat",
-                                 "pad_wheel_hold_repeat"})
+        // Shuffle, Custom on/off and the anytime controller repeat stay the user's own under every preset.
+        for (const char *kept : {"key_shuffle", "pad_shuffle", "key_toggle", "pad_toggle", "pad_repeat"})
             T(field(kept) && !preset_binding(kept));
         T(preset_binding("key_pause") && preset_binding("pad_wheel_vol_up"));
+        T(preset_binding("key_repeat") && preset_binding("pad_wheel_hold_repeat"));
         bindings = binding_keys().size();
-        T(bindings == 24);
+        T(bindings == 26);
         std::string choices = "custom";
         for (auto &p : controls_presets()) {
             choices += "|" + p.name;
@@ -294,6 +294,25 @@ int main(int argc, char **argv) {
             T(b.at("pad_wheel_hold_prev_source") == b.at("pad_wheel_prev_track"));
             T(b.at("pad_wheel_pause") == (p.name == "dualsense" ? "R3" : "RS"));
             T(b.at("pad_wheel_source").empty());   // sources are on the held song buttons
+            // Repeat on its own face button, never sharing R3 with play / pause.
+            T(b.at("pad_wheel_hold_repeat") == (p.name == "dualsense" ? "SQUARE" : "X"));
+        }
+        // No two actions of a preset on the same key or button, except a song tap and its source hold.
+        for (auto &p : controls_presets()) {
+            std::map<std::string, std::string> owner;
+            for (auto &[key, value] : p.bindings) {
+                if (value.empty()) continue;
+                const bool held_source = key.starts_with("pad_wheel_hold_") && key.ends_with("_source");
+                if (!held_source) {
+                    T(!owner.count(value));
+                    owner[value] = key;
+                }
+            }
+        }
+        {
+            const auto &kb = controls_preset("keyboard")->bindings;
+            const std::map<std::string, std::string> keyboard(kb.begin(), kb.end());
+            T(keyboard.at("key_repeat") == "[");
         }
         // auto = the keyboard preset's keys plus the Xbox preset's buttons (DualSense: the same buttons).
         for (size_t i = 0; i < bindings; ++i) {
@@ -332,6 +351,11 @@ int main(int argc, char **argv) {
     T(link_url("Mix=https://music.youtube.com/watch?v=a") == "https://music.youtube.com/watch?v=a");
     T(link_url("https://example.com/youtube.com/abc").empty());
     T(link_url("https://youtube.com@fake.test/a").empty());
+    T(link_url("Sets=https://soundcloud.com/artist/sets/chill") == "https://soundcloud.com/artist/sets/chill");
+    T(link_url("https://soundcloud.com.fake.test/artist").empty());
+    T(youtube_identity("https://soundcloud.com/Artist/Sets/Chill/?si=x") == "https://soundcloud.com/artist/sets/chill");
+    T(youtube_identity("https://m.soundcloud.com/artist/track") == youtube_identity("https://soundcloud.com/artist/track"));
+    T(youtube_identity("https://soundcloud.com/").empty());
     T(without_link("# keep\r\nOther=https://youtu.be/other\r\nMine=https://youtu.be/id\r\n", "https://youtu.be/id") ==
       "# keep\r\nOther=https://youtu.be/other\r\n");
     T(without_link("other=unchanged ; comment https://youtu.be/id\r\nMine=https://youtu.be/id\r\n",

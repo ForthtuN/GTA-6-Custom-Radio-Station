@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 #include "apple_music.hpp"
 #include "spotify_capture.hpp"
+#include "linux_bridge.hpp"
 
 #include <windows.h>
 #include <audiopolicy.h>
@@ -72,7 +73,12 @@ std::wstring lower(std::wstring s)
     return s;
 }
 
-bool is_spotify_app(const std::wstring& aumid) { return lower(aumid).find(L"spotify") != std::wstring::npos; }
+// Spotify, or Spotifast (a lighter Spotify app: spotifast.exe, issue #65); "spotify" is not in "spotifast".
+bool is_spotify_app(const std::wstring& aumid)
+{
+    const std::wstring a = lower(aumid);
+    return a.find(L"spotify") != std::wstring::npos || a.find(L"spotifast") != std::wstring::npos;
+}
 bool is_tidal_app(const std::wstring& aumid) { return lower(aumid).find(L"tidal") != std::wstring::npos; }   // com.squirrel.TIDAL.TIDAL
 bool is_app(int target, const std::wstring& aumid)
 {
@@ -94,7 +100,7 @@ bool is_browser(const std::wstring& aumid)
 std::vector<std::wstring> mixer_names(const std::wstring& aumid)
 {
     const std::wstring a = lower(aumid);
-    if (is_spotify_app(a)) return {L"spotify.exe"};
+    if (is_spotify_app(a)) return {L"spotify.exe", L"spotifast.exe"};
     if (is_tidal_app(a)) return {L"tidalplayer.exe", L"tidal.exe"};   // TIDAL renders its audio in TIDALPlayer.exe
     if (apple_is_app(a)) return apple_mixer_names();
     if (a.find(L"msedge") != std::wstring::npos) return {L"msedge.exe"};
@@ -244,8 +250,84 @@ void queue(LONG c)
     g_cmds.push_back(c);
 }
 
+// Under Wine: hand the wishes to the Linux bridge and take the player's state from it, in place of
+// Windows' media controls. Returns when the controller is told to quit.
+void run_linux_bridge()
+{
+    BridgeFile file;
+    auto* c = static_cast<BridgeControl*>(file.open(L"control.bin", sizeof(BridgeControl)));
+    if (!c) {
+        L("spotify: couldn't open the file shared with the Linux bridge (%lu)", GetLastError());
+        return;
+    }
+    c->want_play = 0;
+    c->activation = 0;
+    c->seek_total_ms = 0;
+    c->volume = 0.f;
+    c->cmd_w = 0;
+    c->closing = 0;
+    c->magic = kBridgeMagic;
+    MemoryBarrier();
+    c->session = static_cast<uint32_t>(GetTickCount64()) | 1u;
+    L("spotify: running on Linux: Spotify is steered through the bridge");
+    uint32_t beat = c->bridge_beat;
+    ULONGLONG beat_at = 0;
+    int told = -1;   // last thing said about the bridge: 1 here, 0 gone
+    int chosen = 0;
+    uint32_t old_state = 0;   // state_seq when Spotify was chosen: until it moves on, the file tells the past
+    while (!g_quit) {
+        Sleep(20);
+        const ULONGLONG now = GetTickCount64();
+        c->game_beat = c->game_beat + 1;
+        c->volume = g_volume.load();
+        c->activation = g_selection.current();
+        c->want_play = g_want_play.load() ? 1u : 0u;
+        if (const int ms = g_seek_ms.exchange(0)) c->seek_total_ms += ms;
+        if (c->bridge_beat != beat) { beat = c->bridge_beat; beat_at = now; }
+        const bool here = beat_at && now - beat_at < kBridgeStaleMs;
+        if (here != (told == 1) && (here || now - beat_at > 5000)) {
+            told = here ? 1 : 0;
+            L(here ? "spotify: the Linux bridge answers" : "spotify: the Linux bridge isn't running, so Spotify can't be used");
+        }
+        const int target = SpotifySelection::target(g_selection.current());
+        std::lock_guard<std::mutex> lk(g_mu);
+        while (!g_cmds.empty()) {
+            c->cmds[c->cmd_w % 16] = static_cast<uint32_t>(g_cmds.front());
+            g_cmds.pop_front();
+            MemoryBarrier();
+            c->cmd_w = c->cmd_w + 1;
+        }
+        if (target != chosen) { chosen = target; old_state = c->state_seq; }
+        if (!here || target != 1) {
+            g_state = SpotifyState{};
+            g_state.target = target;
+            continue;
+        }
+        const uint32_t a = c->state_seq;
+        if (a == old_state) { g_state = SpotifyState{}; continue; }   // a moment without an answer is not "Spotify is closed"
+        MemoryBarrier();
+        if (a & 1) continue;
+        SpotifyState st;
+        st.target = 1;
+        st.found = c->found != 0;
+        st.playing = c->playing != 0;
+        st.desktop_app = true;
+        st.song_id = c->song_id;
+        st.repeat = c->repeating != 0;
+        st.pos_s = c->pos_s;
+        st.len_s = c->len_s;
+        st.title.assign(c->title, strnlen(c->title, sizeof c->title - 1));
+        st.artist.assign(c->artist, strnlen(c->artist, sizeof c->artist - 1));
+        MemoryBarrier();
+        if (c->state_seq == a) g_state = std::move(st);
+    }
+    c->want_play = 0;
+    c->closing = 1;
+}
+
 void run()
 {
+    if (under_wine()) { run_linux_bridge(); return; }
     apple_music_init(g_log);
     GlobalSystemMediaTransportControlsSessionManager mgr{nullptr};
     try {
@@ -787,15 +869,36 @@ bool file_installed(const wchar_t *env_var, const wchar_t *relative)
     const DWORD attrs = GetFileAttributesW((std::wstring(base) + L"\\" + relative).c_str());
     return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
+
+// A Microsoft Store app: its per-user data folder %LOCALAPPDATA%\Packages\<family>_<publisher id> is made
+// on install. The Store's Spotify registers no spotify: command and has no %APPDATA% exe (issue #62).
+bool store_package_installed(const wchar_t *family_prefix)
+{
+    wchar_t base[MAX_PATH]{};
+    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH)) return false;
+    WIN32_FIND_DATAW fd;
+    const HANDLE h = FindFirstFileW((std::wstring(base) + L"\\Packages\\" + family_prefix + L"_*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    bool found = false;
+    do found = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0; while (!found && FindNextFileW(h, &fd));
+    FindClose(h);
+    return found;
+}
 } // namespace
 
 bool streaming_app_installed(int target)
 {
+    if (target == 1 && !g_app_installed_probe && under_wine()) return true;   // a Linux app: only the bridge can see it
     if (g_app_installed_probe) return g_app_installed_probe(target);
-    // Both apps register their URL protocol on install; the known install folders are a fallback
-    // (Store builds keep their files elsewhere but still register the protocol).
-    if (target == 1) return protocol_registered(L"spotify") || file_installed(L"APPDATA", L"Spotify\\Spotify.exe");
-    if (target == 3) return protocol_registered(L"tidal") || file_installed(L"LOCALAPPDATA", L"TIDAL\\TIDAL.exe");
+    // The desktop installers register their URL protocol; their install folders and the Microsoft Store
+    // packages (Spotify's SpotifyAB.SpotifyMusic, TIDAL's WiMPMusic) are checked too.
+    if (target == 1)
+        return protocol_registered(L"spotify") || file_installed(L"APPDATA", L"Spotify\\Spotify.exe") ||
+               store_package_installed(L"SpotifyAB.SpotifyMusic") ||
+               file_installed(L"LOCALAPPDATA", L"Programs\\Spotifast\\spotifast.exe");   // Spotifast (#65)
+    if (target == 3)
+        return protocol_registered(L"tidal") || file_installed(L"LOCALAPPDATA", L"TIDAL\\TIDAL.exe") ||
+               store_package_installed(L"WiMPMusic.27241E05630EA");
     return false;
 }
 

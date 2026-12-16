@@ -42,6 +42,7 @@
 #include "plex.hpp"
 #include "spotify.hpp"
 #include "level.hpp"
+#include "lyrics.hpp"
 #include "wheel_hold.hpp"
 
 #include <vise_game.hpp>
@@ -61,6 +62,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -236,6 +238,19 @@ struct Config {
     float bar_x = 0.4350f, bar_y = 0.2850f, bar_w = 0.1220f, bar_h = 0.0055f, bar_text = 0.0250f;
     float speaker_bar_x = 0.4350f, speaker_bar_y = 0.2800f;   // the bar under a speaker's menu
     uint32_t bar_color = 0xFD8AB4FF;                  // RRGGBBAA
+    bool lyrics = false;                              // current line at the bottom of the screen (LRCLIB); off by default
+    float lyrics_x = 0.50f, lyrics_y = 0.94f, lyrics_size = 0.021f;
+    uint32_t lyrics_color = 0xFFD9A0FF, lyrics_bg = 0x00000000;   // RRGGBBAA
+    bool lyrics_shadow = true;
+    bool lyrics_italic = true;
+    int  lyrics_weight = 400;                         // GDI weight (100 thin .. 900 heavy)
+    bool lyrics_track = false;                        // "Title|Artist: " before the lyric line
+    bool lyrics_note = true;                          // the music note before the lyric line
+    int  lyrics_title_chars = 20;                     // longest title in that prefix (0 = no limit)
+    int  lyrics_artist_chars = 16;                    // longest artist in that prefix (0 = no limit)
+    int  lyrics_max_chars = 90;
+    int  lyrics_offset_ms = 0;                        // positive delays the lyrics
+    std::string lyrics_font;                          // font face; empty = Segoe UI / Microsoft YaHei UI
     bool wheel_volume = true;                         // Y/B on the open radio wheel = volume
     bool show_controls = true;                        // controls box in the bottom-left while the wheel is open
     int button_names = 0;                             // 0 = from the controller in use, 1 = PlayStation, 2 = Xbox
@@ -300,15 +315,18 @@ const char kDefaultIni[] =
     ";              buttons); the controls box shows the device you used last, switching live\n"
     ";   xbox       Xbox controller wheel controls only, for the hold D-pad Left radio wheel:\n"
     ";              tap Menu / View = next / previous song, hold them = next / previous source,\n"
-    ";              hold RS (R3) = play / pause, Y / B volume, RT / LT seek.\n"
+    ";              hold RS (R3) = play / pause, hold X = repeat song, Y / B volume, RT / LT seek.\n"
     ";              Right thumb only: no D-pad, bumpers (stations) or A (radio on / off)\n"
     ";   dualsense  the same buttons on a DualSense / DualShock: Options / Create songs (tap) and\n"
-    ";              sources (hold), hold R3 play / pause, Triangle / Circle volume, R2 / L2 seek\n"
+    ";              sources (hold), hold R3 play / pause, hold Square repeat, Triangle / Circle\n"
+    ";              volume, R2 / L2 seek\n"
     ";   keyboard   keyboard shortcuts only, for any keyboard (60% too): = / - songs, . / , source,\n"
-    ";              P play / pause, 0 / 9 volume, O / U seek on the wheel; controller shortcuts unassigned\n"
+    ";              P play / pause, [ repeat, 0 / 9 volume, O / U seek on the wheel; controller\n"
+    ";              shortcuts unassigned\n"
     ";   Hold times: pause_hold_seconds (2) and source_hold_seconds (4), further down.\n"
     "; With a preset, the key_ / pad_ lines are ignored and the menu can't rebind them,\n"
-    "; except shuffle and Custom on/off (key_ / pad_shuffle, key_ / pad_toggle): always your own.\n"
+    "; except shuffle, Custom on/off and the anytime pad repeat (key_ / pad_shuffle, key_ / pad_toggle,\n"
+    "; pad_repeat): always your own.\n"
     "controls_preset=custom\n"
     ";\n"
     "; mode = wheel      pick Custom on the radio wheel; no shortcut needed\n"
@@ -380,7 +398,8 @@ const char kDefaultIni[] =
     "mute_game_radio=1\n"
     "shuffle=1\n"
     "; Repeat: hold R3 on the radio wheel (pad_wheel_hold_repeat) to play the song again when it ends,\n"
-    "; repeat_count times (0-99; 0 = until you hold R3 again or change the song). Every source but live streams.\n"
+    "; repeat_count times (0-99; 0 = until you repeat again or change the song). Every source but live streams.\n"
+    "; Controller presets repeat on a held X / Square, the keyboard preset on [\n"
     "repeat_count=1\n"
     "; Radio clock: 1 = Custom keeps \"playing\" while you're away (another station, radio off, out of\n"
     "; range); when you come back you hear where it got to, like the game's stations. 0 = it waits.\n"
@@ -443,6 +462,30 @@ const char kDefaultIni[] =
     "; RRGGBB or RRGGBBAA\n"
     "bar_color=FD8AB4\n"
     ";\n"
+    "; lyrics: the current synced line at the bottom of the screen (needs internet; lyrics from lrclib.net).\n"
+    "; x = 0.5 centres the line; y and size are fractions of the window height. color / bg: RRGGBB or\n"
+    "; RRGGBBAA (bg alpha 00 = no background). italic / weight: slanted text and its thickness (100-900).\n"
+    "; font: a font face name; empty uses Segoe UI for Latin text and Microsoft YaHei UI for other scripts.\n"
+    "; note: the music note before the line. track: show 'Title|Artist: ' before it (limits in characters).\n"
+    "; offset_ms: positive shows the lyrics later. max_chars: cut longer lines (0 = no limit).\n"
+    "; Remove the ; before an option below to change it (restart the game after editing).\n"
+    "lyrics=0\n"
+    ";lyrics_note=1\n"
+    ";lyrics_track=0\n"
+    ";lyrics_title_chars=20\n"
+    ";lyrics_artist_chars=16\n"
+    ";lyrics_x=0.50\n"
+    ";lyrics_y=0.94\n"
+    ";lyrics_size=0.021\n"
+    ";lyrics_color=FFD9A0\n"
+    ";lyrics_bg=00000000\n"
+    ";lyrics_shadow=1\n"
+    ";lyrics_italic=1\n"
+    ";lyrics_weight=400\n"
+    ";lyrics_max_chars=90\n"
+    ";lyrics_offset_ms=0\n"
+    ";lyrics_font=\n"
+    ";\n"
     "; volume on the radio wheel: while the wheel is open, the configured buttons change the volume of the\n"
     "; station playing (Custom's own volume, or the game radio's). A vertical bar under the song\n"
     "; bar stays on the open wheel for vol_bar_seconds (0-10), then fades over 0.5 s.\n"
@@ -492,7 +535,7 @@ const char kDefaultIni[] =
     "; point instead of the song's stereo, and gets muffled behind you, far away and through the car\n"
     "spatial_sound=1\n"
     ";\n"
-    "; YouTube / YouTube Music: put video, album or playlist links in youtube.txt (one per line).\n"
+    "; YouTube / YouTube Music / SoundCloud: put links in youtube.txt (one per line).\n"
     "; Each link becomes a music source on Custom, after Local Music; switch with the source buttons.\n"
     "; The first time, the mod downloads the tools it needs (yt-dlp, deno, ffmpeg; about 150 MB)\n"
     "; into the tools folder. 0 = don't download them (put yt-dlp.exe, deno.exe and ffmpeg.exe there yourself)\n"
@@ -838,6 +881,28 @@ Config parse_config(const std::string& text)
             if (h.size() <= 6) col = (col << 8) | 0xFF;
             c.bar_color = col;
         }
+        else if (k == "LYRICS") c.lyrics = atoi(v.c_str()) != 0;
+        else if (k == "LYRICS_NOTE") c.lyrics_note = atoi(v.c_str()) != 0;
+        else if (k == "LYRICS_TRACK") c.lyrics_track = atoi(v.c_str()) != 0;
+        else if (k == "LYRICS_TITLE_CHARS") c.lyrics_title_chars = std::clamp(atoi(v.c_str()), 0, 200);
+        else if (k == "LYRICS_ARTIST_CHARS") c.lyrics_artist_chars = std::clamp(atoi(v.c_str()), 0, 200);
+        else if (k == "LYRICS_X") c.lyrics_x = (float)atof(v.c_str());
+        else if (k == "LYRICS_Y") c.lyrics_y = (float)atof(v.c_str());
+        else if (k == "LYRICS_SIZE") c.lyrics_size = (float)atof(v.c_str());
+        else if (k == "LYRICS_COLOR" || k == "LYRICS_BG") {
+            std::string h = v;
+            if (!h.empty() && h[0] == '#') h.erase(0, 1);
+            uint32_t col = (uint32_t)strtoul(h.c_str(), nullptr, 16);
+            if (h.size() <= 6) col = (col << 8) | 0xFF;
+            if (k == "LYRICS_COLOR") c.lyrics_color = col;
+            else c.lyrics_bg = col;
+        }
+        else if (k == "LYRICS_SHADOW") c.lyrics_shadow = atoi(v.c_str()) != 0;
+        else if (k == "LYRICS_ITALIC") c.lyrics_italic = atoi(v.c_str()) != 0;
+        else if (k == "LYRICS_WEIGHT") c.lyrics_weight = std::clamp(atoi(v.c_str()), 100, 900);
+        else if (k == "LYRICS_MAX_CHARS") c.lyrics_max_chars = std::clamp(atoi(v.c_str()), 0, 200);
+        else if (k == "LYRICS_OFFSET_MS") c.lyrics_offset_ms = std::clamp(atoi(v.c_str()), -10000, 10000);
+        else if (k == "LYRICS_FONT") c.lyrics_font = trim(v);
     });
     // A preset replaces every binding, including ones the file leaves out or spells twice.
     if (preset) {
@@ -879,10 +944,26 @@ std::string narrow(const std::wstring& w)
     return s;
 }
 
+// Cut UTF-8 text to at most max_chars code points, adding an ellipsis when something was cut.
+std::string utf8_cut(const std::string& s, int max_chars)
+{
+    if (max_chars <= 0) return s;
+    int n = 0;
+    size_t i = 0;
+    while (i < s.size() && n < max_chars) {
+        const unsigned char c = (unsigned char)s[i];
+        i += c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : (c >> 3) == 0x1E ? 4 : 1;
+        ++n;
+    }
+    if (i >= s.size()) return s;
+    return s.substr(0, i) + "\xE2\x80\xA6";
+}
+
 const char kDefaultYoutube[] =
-    "# GTA6 Custom Radio - YouTube / YouTube Music links\n"
+    "# GTA6 Custom Radio - YouTube / YouTube Music / SoundCloud links\n"
     "#\n"
-    "# One link per line: a playlist, an album or a single video. YouTube Music links work too.\n"
+    "# One link per line: a playlist, an album or a single video. YouTube Music links work too, and so do\n"
+    "# SoundCloud links: a track, a set (playlist), or an artist's tracks or likes page.\n"
     "# Each link is a music source on the Custom station (switch with the source button shown in the\n"
     "# controls box while the radio wheel is open, or Page Down).\n"
     "# You can put a name before a link:\n"
@@ -1606,6 +1687,7 @@ static uint64_t seek_sample(const WheelSession& session,bool car,bool menu_open,
 }
 WheelSeek wheel_seek;
 fm::RadioEngine g_engine;
+fm::Lyrics g_lyrics;
 // Repeat the song playing now (or stop repeating it): repeat_count more times, 0 = until stopped.
 void toggle_repeat()
 {
@@ -2167,10 +2249,42 @@ static void mask_playlist_actions(bool full, Disable disable) {
     if(full)for(auto action:focus_actions)disable(action);
 }
 
+// The Custom Radio Settings page is served on the script tick. VISE 0.6 runs script ticks only while the
+// game's gameplay scripts run, so none come while the pause menu is open: changes queued up unseen and
+// were thrown away as stale when the game resumed (issues #70 and #64). When ticks have stopped, the
+// overlay's frame (still drawn while paused) serves the page instead.
+std::atomic<unsigned long long> g_last_tick_ms{0};
+std::recursive_mutex g_pause_menu_mu;
+bool service_pause_menu(bool paused, bool focused)
+{
+    std::lock_guard<std::recursive_mutex> lk(g_pause_menu_mu);
+    const bool native = fm::pause_row::service(native_panel, g_menu.act, paused, focused);
+    native_editor.tick(native && focused && fm::pause_row::active());
+    return native;
+}
+void pause_menu_frame()
+{
+    if (!g_engine_started) return;
+    const unsigned long long last = g_last_tick_ms.load();
+    if (!last || GetTickCount64() - last < 150) return;   // the script tick is running: it serves the page
+    std::unique_lock<std::recursive_mutex> lk(g_pause_menu_mu, std::try_to_lock);
+    if (!lk.owns_lock()) return;
+    static bool said = false;
+    if (!said) {
+        said = true;
+        logf("native radio: no script ticks while paused (VISE 0.6); the settings page runs from the overlay's frames");
+    }
+    // The controller is read on the script tick too: without this its last state (often the button that
+    // paused the game) stays held, and the name editor waits for it to be let go forever.
+    poll_pad();
+    service_pause_menu(true, game_focused());
+}
+
 void VISE_CALL on_tick(void*, double dt)
 {
     flush_log_to_host();
     if (!g_engine_started) return;
+    g_last_tick_ms = GetTickCount64();
     g_engine.heartbeat();
 
     const vise::game::NativeInvoker inv(g_host);
@@ -2228,8 +2342,7 @@ void VISE_CALL on_tick(void*, double dt)
     // Only the pause sidebar can enter Custom Radio Settings. The game
     // owns pause and navigation outside drafts. Sample editor input only while active.
     volume_saves.flush(GetTickCount64());
-    const bool native = fm::pause_row::service(native_panel,g_menu.act,g_game_paused,focused);
-    native_editor.tick(native && focused && fm::pause_row::active());
+    const bool native = service_pause_menu(g_game_paused, focused);
     // Still sample edges while paused so closing Settings cannot replay them.
     static PlaybackGate playback_gate;
     const bool safe_input=playback_input_allowed(focused,g_game_paused,native);
@@ -2986,6 +3099,40 @@ void VISE_CALL on_tick(void*, double dt)
         const uint32_t c = g_cfg.bar_color;
         o.fill[0] = (uint8_t)(c >> 24); o.fill[1] = (uint8_t)(c >> 16);
         o.fill[2] = (uint8_t)(c >> 8);  o.fill[3] = (uint8_t)c;
+        // Lyrics: the current synced line for the song playing on Custom (any of its sources).
+        if (g_cfg.lyrics) {
+            const std::string lt = np.title.empty() ? np.text : np.title;
+            const std::string la = np.title.empty() ? std::string() : np.artist;
+            std::string line;
+            if (g_custom_live && !lt.empty()) {
+                const double pos = np.pos_s - (double)g_cfg.lyrics_offset_ms / 1000.0;
+                line = utf8_cut(g_lyrics.tick(lt, la, np.len_s, pos), g_cfg.lyrics_max_chars);
+                if (!line.empty() && g_cfg.lyrics_track) {
+                    const std::string tt = utf8_cut(lt, g_cfg.lyrics_title_chars);
+                    const std::string aa = utf8_cut(la, g_cfg.lyrics_artist_chars);
+                    std::string prefix;
+                    if (!tt.empty() && !aa.empty()) prefix = tt + "|" + aa + ": ";
+                    else if (!tt.empty()) prefix = tt + ": ";
+                    else if (!aa.empty()) prefix = aa + ": ";
+                    line = prefix + line;
+                }
+            }
+            o.lyric_show = g_custom_live && !line.empty();
+            o.lyric_text = line;
+            o.lyric_x = g_cfg.lyrics_x;
+            o.lyric_y = g_cfg.lyrics_y;
+            o.lyric_size = g_cfg.lyrics_size;
+            o.lyric_shadow = g_cfg.lyrics_shadow;
+            o.lyric_italic = g_cfg.lyrics_italic;
+            o.lyric_weight = g_cfg.lyrics_weight;
+            o.lyric_note = g_cfg.lyrics_note;
+            o.lyric_font = g_cfg.lyrics_font;
+            const uint32_t lc = g_cfg.lyrics_color, lb = g_cfg.lyrics_bg;
+            o.lyric_color[0] = (uint8_t)(lc >> 24); o.lyric_color[1] = (uint8_t)(lc >> 16);
+            o.lyric_color[2] = (uint8_t)(lc >> 8);  o.lyric_color[3] = (uint8_t)lc;
+            o.lyric_bg[0] = (uint8_t)(lb >> 24); o.lyric_bg[1] = (uint8_t)(lb >> 16);
+            o.lyric_bg[2] = (uint8_t)(lb >> 8);  o.lyric_bg[3] = (uint8_t)lb;
+        }
         fm::overlay_update(o);
     }
     // Game sound: song lengths for game_audio.cpp, and play whenever the game decodes Custom near you.
@@ -3003,13 +3150,38 @@ void VISE_CALL on_tick(void*, double dt)
             if (!s_logged) { s_logged = true; logf("game-sound: Custom set to songs only (no ads or talk segments)"); }
         }
     }
-    const bool heard = g_game_sound && (fm::game_audio_custom_heard(1500) || (g_custom_speaker_near && !in_vehicle));
+    // The music only runs for a radio that really is on Custom: the car you're in (selected), the car you just
+    // left with its radio on, or a speaker near you. The sound alone is not proof of it.
+    bool left_car = false;
+    if (g_game_sound && g_cfg.wheel_mode) {
+        static vise::NativeHandle s_left{};
+        static double s_grace = 0.0;
+        if (in_vehicle) {
+            // The radio's on-flag can go off while you are still climbing out: only another station / car forgets it.
+            if (g_custom_live) { s_left = veh; s_grace = 1.0; }
+            else if (!same(s_left, veh) || (g_last_station_hash != 0 && g_last_station_hash != fm::kCustomHash)) s_left = {};
+        } else if (s_left.valid() && ped.valid()) {
+            const bool exists = inv.call<bool>(N::ENTITY::DOES_ENTITY_EXIST, s_left);
+            const bool on = exists && inv.call<bool>(N::AUDIO::_GET_ENTITY_RADIO_IS_ON, s_left);
+            if (on && (inv.call<uint32_t>(N::AUDIO::_GET_ENTITY_RADIO_STATION, s_left) == fm::kCustomHash ||
+                       inv.call<uint32_t>(N::AUDIO::_GET_ENTITY_TUNED_RADIO_STATION, s_left) == fm::kCustomHash)) s_grace = 1.0;
+            else s_grace -= dt;
+            if (s_grace <= 0.0) s_left = {};
+            else left_car = dist(me, inv.call<vise::Vec3>(N::ENTITY::GET_ENTITY_COORDS, s_left, true)) <= kSpeakerHearing;
+        }
+    }
+    // With the world mix on, cars and places can play Custom too (not every one is a radio object the scan
+    // sees), so Custom's song heard nearby keeps counting there. With it off, only your own radios do (#53).
+    const bool world_mix_on = g_cfg.world_genre != "none" && (g_cfg.world_genre != "any" ||
+        g_cfg.world_share > 0 || g_cfg.car_share > 0 || g_cfg.place_share > 0);
+    const bool heard = g_game_sound && !in_vehicle &&
+        (g_custom_speaker_near || ((left_car || world_mix_on) && fm::game_audio_custom_heard(1500)));
     const bool active = ((selected && in_vehicle) || outside || heard) && !g_user_paused && !g_game_paused &&
                         (focused || !g_cfg.pause_unfocused);
     g_engine.set_clock_running(!g_user_paused && !g_game_paused && (focused || !g_cfg.pause_unfocused));
     // Custom tuned near you (your car, or a speaker), whether playing or paused.
     // (A speaker or car radio on Custom within 40 m counts too, before its song is recognized.)
-    g_custom_here = (selected && in_vehicle) || outside || heard || (g_game_sound && g_custom_speaker_near);
+    g_custom_here = (selected && in_vehicle) || outside || left_car || heard || (g_game_sound && g_custom_speaker_near);
     if (g_game_sound) {
         // The DJ silencer only matches the DJ's own recordings, so it needs no dialogue check. It runs
         // whenever Custom is tuned near you, also while your music is paused.
@@ -3033,6 +3205,8 @@ void VISE_CALL on_tick(void*, double dt)
         (k_pause && custom_selected_prev && !g_user_paused))));
     if (active != g_active) {
         g_active = active;
+        logf("custom-radio: music %s (car %d, left car %d, speaker %d, paused %d)", active ? "runs" : "stops",
+             selected && in_vehicle ? 1 : 0, left_car ? 1 : 0, g_custom_speaker_near ? 1 : 0, g_game_paused ? 1 : 0);
         g_engine.set_playing(active);
     }
 
@@ -3145,12 +3319,27 @@ static RadioHost radio_host_layout(const std::wstring& bin){
 } // namespace
 
 
+#if VISE_ABI_MINOR >= 4
+// The ABI 1.1 table is 88 bytes (it ends before is_menu_open); ABI 1.4 starts at 128; the HUD callbacks the
+// overlay reaches by offset sit at 152.
+static_assert(offsetof(vise_host_api_v1, is_menu_open) == 88);
+static_assert(offsetof(vise_host_api_v1, register_script) == 128);
+static_assert(offsetof(vise_host_api_v1, register_hud) == 152);
+#endif
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
 {
     const vise::Host api(host);
-    if (const auto status = api.check(); status != VISE_OK) return status;
-    if (const auto status = vise::fill_info(info, "gta6-custom-radio", "1.8.0", "based on GTA6-FM by mastersword64"); status != VISE_OK)
+    // Built with the newest VISE SDK, but it still runs on older VISE (ABI 1.1 and up): the newer host
+    // functions are only used when the host has them. The SDK's own check would refuse every host older
+    // than the SDK, so the plugin checks the ABI 1.1 table it needs itself, and asks for no newer ABI
+    // than the host offers.
+    constexpr uint32_t kAbi11TableSize = 88;    // vise_host_api_v1 through resolve_native_name (ABI 1.1)
+    if (!host) return VISE_ERR_INVALID_ARG;
+    if (host->abi_major != VISE_ABI_MAJOR || host->abi_minor < 1 || host->size < kAbi11TableSize)
+        return VISE_ERR_ABI_MISMATCH;
+    if (const auto status = vise::fill_info(info, "gta6-custom-radio", "1.9.0", "based on GTA6-FM by mastersword64"); status != VISE_OK)
         return status;
+    if (info->abi_minor > host->abi_minor) info->abi_minor = host->abi_minor;
     const std::wstring mdir = module_dir();
     wchar_t exe[4096]{};
     const auto n=GetModuleFileNameW(nullptr,exe,DWORD(std::size(exe)));
@@ -3191,7 +3380,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     write_text_if_missing(dir + L"\\radio.ini", kDefaultIni);
     add_missing_ini_keys(dir + L"\\radio.ini");
     start_logging(dir);
-    logf("custom-radio: session started (FortuN Enhanced, base 1.7.3)");
+    logf("custom-radio: session started (FortuN Enhanced, base 1.9.0)");
 
     if (migrated) logf("custom-radio: moved your settings and music from plugins\\gta6-fm to plugins\\gta6-custom-radio");
     // The old plugin file must not run at the same time (both would hook the same game functions).
@@ -3254,6 +3443,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     std::vector<std::string> yt_urls;
     std::vector<int> yt_station;
     g_data_dir = dir;
+    g_lyrics.start(&logf, dir);
     g_yt_txt_time = file_time(dir + L"\\youtube.txt");
     const auto startup_source_limit = library_slot_limit();
     for (auto& s : load_youtube(dir + L"\\youtube.txt")) {
@@ -3402,6 +3592,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     }
 
     fm::overlay_bind_vise_hud(api.get());   // VISE 0.5+: the HUD draws in VISE's overlay, not in windows
+    fm::overlay_set_frame_hook(&pause_menu_frame);   // the settings page while no script ticks come (#70)
     if (api.register_tick(&on_tick, nullptr, &g_tick) == VISE_OK) {
         g_tick_registered = true;
         // The wheel-open prompt is also an input signal when station text is borrowed.
@@ -3419,6 +3610,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
 {
     if (g_host.get() != host) return;
+    fm::overlay_set_frame_hook(nullptr);
+    { std::lock_guard<std::recursive_mutex> wait(g_pause_menu_mu); }   // a frame that was serving the page is done
     fm::overlay_unbind_vise_hud();
     if (g_tick_registered) g_host.unregister_tick(g_tick);
     g_tick_registered = false;
@@ -3433,6 +3626,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     }
     fm::overlay_stop();
     if (g_engine_started) g_engine.stop();
+    g_lyrics.stop();
     fm::yt_stop();
     fm::plex_stop();
     fm::custom_logo_stop();
