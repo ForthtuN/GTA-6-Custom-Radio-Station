@@ -437,7 +437,8 @@ void run()
             for(const auto& t:card.labels)key+="|"+t.text;
             for(const auto& g:card.glyphs)key+="|"+g.key+(g.image?g.image:"");
             if(playlist && wnd==pnl)key+="|playlist:"+std::to_string(s.playlist->revision)+","+
-                std::to_string(s.playlist_selected)+","+std::to_string(s.playlist->current);
+                std::to_string(s.playlist_selected)+","+std::to_string(s.playlist->current)+","+
+                std::to_string(s.playlist_focused)+","+std::to_string(s.playlist_loading);
             if(key==last)return;
             last.clear();
             if(!canvas.resize(int(card.w),int(card.h)))return;
@@ -474,7 +475,7 @@ void run()
             src_k = age < 2.5f ? 1.f : std::max(0.f, 1.f - (age - 2.5f) / 0.5f);
         }
         if(s.wheel_source)src_k*=reveal;
-        if (!(ingame && srcw && src_k > 0 && pfont)) {
+        if (!(ingame && srcw && src_k > 0 && pfont) || (playlist && cards.controls.w>0 && cards.controls.h>0)) {
             if (svis) { ShowWindow(srcw, SW_HIDE); svis = false; skey.clear(); }
         } else {
             const std::string& t = s.source;
@@ -496,7 +497,7 @@ void run()
                 svis = true;
             }
         }
-        if (!show) {
+        if (!show || (playlist && cards.controls.w>0 && cards.controls.h>0)) {
             if (visible) { ShowWindow(wnd, SW_HIDE); visible = false; last_key.clear(); }
             continue;
         }
@@ -744,7 +745,7 @@ bool bridge_draw(const fm::UiBridge* b)
     }
     const float reveal=s.wheel_fade.sample(GetTickCount64());
     vol_k*=reveal;
-    const bool song = reveal>0 && s.show && s.len_s > 0;
+    bool song = reveal>0 && s.show && s.len_s > 0;
     float src_k = 0.f;
     if (s.source_ms && !s.source.empty()) {
         const float age = (GetTickCount64() - s.source_ms) / 1000.f;
@@ -752,6 +753,7 @@ bool bridge_draw(const fm::UiBridge* b)
     }
     if(s.wheel_source)src_k*=reveal;
     const bool playlist=reveal>0.f && s.playlist_open && s.playlist && !s.playlist->entries.empty();
+    if(playlist){song=false;vol_k=0;src_k=0;}
     const bool ctl=reveal>0.f && s.wheel_open && !s.controls.empty() && !playlist;
     float np_k = 0.f;
     if (s.np_ms && !s.np_title.empty()) {

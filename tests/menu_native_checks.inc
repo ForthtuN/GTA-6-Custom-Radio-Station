@@ -1,6 +1,75 @@
 #include "../src/radio_hud.hpp"
 #include "../src/menu_shared_pause.hpp"
 #include "playlist_hud_checks.inc"
+static int check_playlist_focus(){
+    fm::PlaylistSnapshot q;
+    q.revision=1; q.station=2; q.current=1; q.entries.resize(4);
+    using PF=fm::PlaylistFocus;
+    PF focus;
+    auto frame=[&](unsigned b,bool ready=true) {
+        return focus.update(true,q.station,ready?&q:nullptr,b);
+    };
+    // Passive display is not input focus. No accidental selection on entry.
+    REQUIRE(!frame(PF::down) && focus.active && !focus.focused);
+    REQUIRE(!frame(PF::down) && !focus.focused);
+    REQUIRE(!frame(0) && !focus.capturing());
+    REQUIRE(!frame(PF::accept) && !focus.focused);
+    REQUIRE(!frame(PF::accept|PF::down) && !focus.focused);
+    REQUIRE(!frame(0));
+    REQUIRE(!frame(PF::modifier));
+    REQUIRE(!frame(PF::modifier|PF::down) && !focus.focused && !focus.suppress);
+    REQUIRE(!frame(0));
+    REQUIRE(!frame(PF::down) && focus.focused && focus.capturing() && focus.nav.selected==1);
+    REQUIRE(!frame(PF::down) && focus.nav.selected==1);
+    REQUIRE(!frame(0));
+    REQUIRE(!frame(PF::down) && focus.nav.selected==2);
+    REQUIRE(!frame(0));
+    REQUIRE(frame(PF::accept) && focus.capturing());
+    // Selection invalidates the engine view until the new decoder opens.
+    REQUIRE(!frame(PF::accept,false) && focus.focused && focus.capturing());
+    REQUIRE(!frame(0,false));
+    REQUIRE(!frame(PF::accept,false) && focus.capturing());
+    q.revision=2; q.current=2;
+    REQUIRE(!frame(PF::accept) && focus.focused && focus.nav.selected==2);
+    REQUIRE(!frame(0));
+    REQUIRE(!frame(PF::cancel) && !focus.focused && focus.capturing() && focus.suppress);
+    REQUIRE(!frame(PF::cancel) && focus.capturing());
+    REQUIRE(!frame(0) && !focus.capturing() && focus.suppress);
+    REQUIRE(!frame(0) && !focus.suppress);
+    REQUIRE(!frame(PF::down) && focus.focused);
+    REQUIRE(!focus.update(false,q.station,nullptr,PF::accept) && !focus.focused && focus.capturing());
+    REQUIRE(!focus.update(false,q.station,nullptr,PF::accept) && focus.capturing());
+    REQUIRE(!focus.update(false,q.station,nullptr,0) && !focus.capturing() && focus.suppress);
+    REQUIRE(!frame(PF::down) && !focus.focused);
+    REQUIRE(!frame(0));
+    REQUIRE(!frame(PF::down) && focus.focused);
+    q.station=3;
+    REQUIRE(!frame(PF::accept) && !focus.focused && focus.capturing());
+    REQUIRE(!frame(0));
+    REQUIRE(!frame(0));
+    REQUIRE(!frame(PF::down) && focus.focused);
+    focus.input_lost();
+    REQUIRE(!focus.update(false,q.station,nullptr,0) && !focus.focused && focus.rearm);
+    focus.input_resumed(PF::accept);
+    REQUIRE(focus.capturing() && !focus.rearm);
+    REQUIRE(!frame(PF::accept) && !focus.focused && focus.capturing());
+    REQUIRE(!frame(0) && !focus.capturing());
+    // Native action mask is narrow, leaves wheel opener and movement untouched.
+    using vise::game::joaat32;
+    std::vector<uint32_t> passive,active;
+    mask_playlist_actions(false,[&](uint32_t a){passive.push_back(a);});
+    mask_playlist_actions(true,[&](uint32_t a){active.push_back(a);});
+    auto contains=[](const auto& a,uint32_t h){return std::find(a.begin(),a.end(),h)!=a.end();};
+    REQUIRE(contains(passive,joaat32("INPUT_FRONTEND_NAV_DOWN")));
+    REQUIRE(!contains(passive,joaat32("INPUT_HUD_QUICK_SELECT_QUICK_USE_RDOWN")));
+    REQUIRE(contains(active,joaat32("INPUT_HUD_QUICK_SELECT_QUICK_USE_RDOWN")));
+    REQUIRE(contains(active,joaat32("INPUT_FRONTEND_ACCEPT")));
+    REQUIRE(contains(active,joaat32("INPUT_FRONTEND_CANCEL")));
+    REQUIRE(!contains(active,joaat32("INPUT_OPEN_WHEEL_MENU")));
+    REQUIRE(!contains(active,joaat32("INPUT_VEH_ACCELERATE")));
+    std::cout<<"PASS playlist focus: explicit entry, held buttons, decoder gap, exit drain and narrow native mask.\n";
+    return 0;
+}
 static int check_playlist_navigation(){
     fm::PlaylistSnapshot q;
     q.revision=1; q.station=2; q.current=1; q.entries.resize(3);
@@ -34,7 +103,7 @@ static int check_playlist_navigation(){
 // No game, graphics, real profile or filesystem activity. Use the same native
 // data model and Rust publication boundary that on_tick uses.
 static int check_native_radio(){
-    if(check_playlist_navigation() || check_playlist_hud())return 1;
+    if(check_playlist_focus() || check_playlist_navigation() || check_playlist_hud())return 1;
     using namespace fm::menu;
     using List=std::vector<std::pair<std::string,std::string>>;
     List music{{"a/song.mp3","song.mp3"},{"b/song.mp3","song.mp3"}};

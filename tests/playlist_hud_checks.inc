@@ -7,6 +7,7 @@ static int check_playlist_hud(){
     for(size_t i=0;i<snapshot->entries.size();++i){
         snapshot->entries[i].title="Track "+std::to_string(i);
         snapshot->entries[i].artist="Artist";
+        snapshot->entries[i].duration=185;
     }
     snapshot->current=5000;
     snapshot->entries[5000].title="Track 5000 ";
@@ -23,18 +24,34 @@ static int check_playlist_hud(){
         state.corners.vehicle=WheelHud::shown;
         auto card=hud::playlist_layout(state,w,h,measure);
         REQUIRE(card.w>0 && card.h>0 && card.x>=0 && card.y>=0 && card.x+card.w<=w && card.y+card.h<=h);
+        REQUIRE(std::abs(card.x+card.w*.5f-w*.5f)<=1.f && card.y>=h*.20f-1.f);
         const hud::Obstacles obstacles(state.corners,w,h);
         REQUIRE(!obstacles.map.intersects(card.x,card.y,card.w,card.h));
         REQUIRE(!obstacles.vehicle.intersects(card.x,card.y,card.w,card.h));
-        REQUIRE(card.labels.size()<=24 && measured<200);
-        bool index=false,current=false,selected=false;
+        REQUIRE(card.labels.size()<=34 && measured<200);
+        bool index=false,current=false,selected=false,duration=false,passive=false;
+        size_t rows=0;
         for(const auto& l:card.labels){
             REQUIRE(l.x>=0 && l.y>=0 && l.x+l.width<=card.w+.01f && l.y+l.height<=card.h+.01f);
             index|=l.text=="5001 / 10000";
             current|=l.text==">";
             selected|=l.text.starts_with("Track 5000");
+            rows+=l.text.starts_with("Track ");
+            duration|=l.text=="3:05";
+            passive|=l.text=="Press D-pad Down / Down to control playlist";
         }
-        REQUIRE(index && current && selected);
+        REQUIRE(index && current && selected && duration && passive && rows>=7 && rows<=9);
+        auto has=[](const hud::Card& c,const char* t){return std::any_of(c.labels.begin(),c.labels.end(),[&](const auto& l){return l.text==t;});};
+        state.playlist_focused=true;
+        auto focused=hud::playlist_layout(state,w,h,measure);
+        REQUIRE(focused.x==card.x && focused.y==card.y && focused.w==card.w && focused.h==card.h);
+        REQUIRE(has(focused,"CONTROL ACTIVE") && has(focused,"Cross / Enter: Play") && !has(focused,"NOT FOCUSED"));
+        state.xbox_names=true;
+        REQUIRE(has(hud::playlist_layout(state,w,h,measure),"A / Enter: Play"));
+        state.playlist_loading=true;
+        auto loading=hud::playlist_layout(state,w,h,measure);
+        REQUIRE(has(loading,"Loading playlist...") && !has(loading,"A / Enter: Play"));
+        state.playlist_loading=state.playlist_focused=state.xbox_names=false;
         state.playlist_selected=SIZE_MAX;
         auto end=hud::playlist_layout(state,w,h,measure);
         REQUIRE(std::any_of(end.labels.begin(),end.labels.end(),[](const auto& l){return l.text=="Track 9999";}));

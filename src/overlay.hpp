@@ -149,6 +149,8 @@ struct OverlayState {
     std::shared_ptr<const PlaylistSnapshot> playlist;
     size_t playlist_selected=0;
     bool playlist_open=false;
+    bool playlist_focused=false;
+    bool playlist_loading=false;
 };
 
 // The game's main window (null if not found).

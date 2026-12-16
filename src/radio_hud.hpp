@@ -198,8 +198,8 @@ struct Obstacles {
     }
 };
 
-// Keep the playlist in the left safe column, away from the native wheel's
-// central track details and right-hand vehicle stats. Only visit visible rows.
+// Centre the playlist below the native station row, leaving the game HUD
+// footprints clear. Only visit visible rows.
 template<class Measure>
 Card playlist_layout(const OverlayState& s,float sw,float sh,Measure measure){
     Card c;
@@ -207,27 +207,26 @@ Card playlist_layout(const OverlayState& s,float sw,float sh,Measure measure){
     const auto& p=*s.playlist;
     const size_t count=p.entries.size(), selected=std::min(s.playlist_selected,count-1);
     const float em=std::max(1.f,measure(button,"Ag").h);
-    const float pad=em*.55f, gap=em*.25f;
-    const float inset=std::max(0.f,(sw-sh*16.f/9.f)*.5f);
-    c.x=std::ceil(inset+sw*.0165f);
-    c.w=std::floor(std::min(sw*.30f,sh*.50f));
+    const float pad=em*.8f, gap=em*.28f;
+    c.w=std::floor(std::min(sw*.58f,sh*.94f));
+    c.x=std::floor((sw-c.w)*.5f);
     if(c.w<em*7)return {};
-    const float top=sh*.045f, bottom=sh*.955f;
+    const float top=sh*.20f, bottom=sh*.92f;
     const Obstacles obstacles(s.corners,sw,sh);
     float limit=bottom;
     for(const auto& b:{obstacles.map,obstacles.directions,obstacles.nameplate,obstacles.vehicle})
         if(b.intersects(c.x,top,c.w,bottom-top))limit=std::min(limit,b.y-gap);
-    const float row=std::max(em*2.35f,measure(body,"Ag").h*2+gap*2);
+    const float row=std::max(em*2.35f,measure(body,"Ag").h+em+gap*2);
     const float head=measure(heading,"PLAYLIST").h+pad*2+gap;
     const auto source=std::find_if(s.controls.begin(),s.controls.end(),[](const ControlHint& h){return h.action=="Next source";});
     const bool source_hint=source!=s.controls.end();
-    const float footer=(source_hint?4:3)*(em+gap)+pad;
-    const int capacity=std::min(9,int(std::floor((limit-top-head-footer)/row)));
+    const float footer=3*(em+gap)+pad;
+    const int capacity=std::min(9,int(std::floor((limit-top-head-footer-2)/row)));
     if(capacity<1)return {};
     const size_t rows=std::min(count,size_t(capacity));
     const size_t first=std::min(selected>rows/2 ? selected-rows/2 : size_t(0),count-rows);
     c.h=std::ceil(head+rows*row+footer);
-    c.y=std::floor(limit-c.h);
+    c.y=std::floor(top+(limit-top-c.h)*.5f);
     // Bound the bytes before measuring: pathological metadata must not turn a
     // frame into a huge allocation. Cut only on UTF-8 character boundaries.
     auto label=[&](Face face,std::string_view value,float x,float cy,float width,float shade=1.f){
@@ -253,30 +252,49 @@ Card playlist_layout(const OverlayState& s,float sw,float sh,Measure measure){
         c.labels.push_back({face,std::move(t),x,cy-size.h*.5f,size.w,size.h,shade});
     };
     c.boxes.push_back({0,0,c.w,c.h,.09f,.085f,.145f,.94f,0});
-    label(heading,"PLAYLIST",pad,head*.43f,c.w*.56f-pad);
-    label(body,std::to_string(selected+1)+" / "+std::to_string(count),c.w*.58f,head*.43f,c.w*.42f-pad,.83f);
-    c.boxes.push_back({pad,head-gap,c.w-2*pad,std::max(1.f,sh/720.f),1.f,.53f,.71f,.98f,0});
+    label(heading,"PLAYLIST",pad,head*.43f,c.w*.34f-pad);
+    label(button,s.playlist_loading?"LOADING":s.playlist_focused?"CONTROL ACTIVE":"NOT FOCUSED",c.w*.36f,head*.43f,c.w*.33f,.83f);
+    label(body,std::to_string(selected+1)+" / "+std::to_string(count),c.w*.70f,head*.43f,c.w*.30f-pad,.83f);
+    c.boxes.push_back({pad,head-gap,c.w-2*pad,std::max(1.f,sh/720.f),1.f,.53f,.71f,s.playlist_focused?1.f:.46f,0});
     const float textx=pad+em*1.35f;
     for(size_t j=0;j<rows;++j){
         const size_t i=first+j;
         const auto& e=p.entries[i];
         const float y=head+j*row;
-        if(i==selected){
+        if(i==selected && s.playlist_focused && !s.playlist_loading){
             c.boxes.push_back({gap,y+1,c.w-2*gap,row-2,.35f,.20f,.30f,.98f,0});
             c.boxes.push_back({gap,y+1,std::max(2.f,em*.12f),row-2,1.f,.53f,.71f,1.f,0});
         }
+        else if(i==p.current)c.boxes.push_back({gap,y+1,c.w-2*gap,row-2,.18f,.15f,.23f,.85f,0});
         if(i==p.current)label(button,">",pad,y+row*.5f,em,1.f);
-        label(body,e.title.empty()?std::string_view("Untitled"):std::string_view(e.title),textx,y+row*.27f,c.w-textx-pad);
-        label(button,e.artist,textx,y+row*.73f,c.w-textx-pad,.73f);
+        std::string duration;
+        if(std::isfinite(e.duration) && e.duration>0 && e.duration<864000.){
+            const auto sec=static_cast<unsigned>(e.duration);
+            duration=std::to_string(sec/60)+":"+(sec%60<10?"0":"")+std::to_string(sec%60);
+        }
+        const float dw=duration.empty()?0.f:measure(button,duration).w;
+        const bool time_fits=dw>0 && c.w-textx-pad-dw-em>em*8;
+        const float textw=c.w-textx-pad-(time_fits?dw+em:0.f);
+        label(body,e.title.empty()?std::string_view("Untitled"):std::string_view(e.title),textx,y+row*.27f,textw);
+        label(button,e.artist,textx,y+row*.73f,textw,.73f);
+        if(time_fits)label(button,duration,c.w-pad-dw,y+row*.5f,dw,.78f);
     }
     const float y=head+rows*row;
-    label(button,"D-pad Up/Down / Up/Down: Browse",pad,y+em*.6f,c.w-2*pad,.94f);
-    label(button,s.xbox_names?"A / Enter: Play":"Cross / Enter: Play",pad,y+em*1.6f+gap,c.w-2*pad,.94f);
-    label(button,"Release wheel: Close",pad,y+em*2.6f+gap*2,c.w-2*pad,.78f);
-    if(source_hint){
+    if(s.playlist_loading){
+        label(button,"Loading playlist...",pad,y+em*.6f,c.w-2*pad,.94f);
+        label(button,"Release wheel: Close",pad,y+em*2.6f+gap*2,c.w-2*pad,.78f);
+    }else if(s.playlist_focused){
+        label(button,"D-pad Up/Down / Up/Down: Browse",pad,y+em*.6f,c.w-2*pad,.94f);
+        label(button,s.xbox_names?"A / Enter: Play":"Cross / Enter: Play",pad,y+em*1.6f+gap,c.w-2*pad,.94f);
+        label(button,s.xbox_names?"B / Esc: Release focus | Release wheel: Close":"Circle / Esc: Release focus | Release wheel: Close",pad,y+em*2.6f+gap*2,c.w-2*pad,.78f);
+    }else{
+        label(button,"Press D-pad Down / Down to control playlist",pad,y+em*.6f,c.w-2*pad,.94f);
+        label(button,"Release wheel: Close",pad,y+em*2.6f+gap*2,c.w-2*pad,.78f);
+    }
+    if(source_hint && !s.playlist_focused && !s.playlist_loading){
         std::string keys=source->buttons;
         if(!source->keyboard.empty())keys+=(keys.empty()?"":" / ")+source->keyboard;
-        label(button,keys+": Next source",pad,y+em*3.6f+gap*3,c.w-2*pad,.78f);
+        label(button,keys+": Next source",pad,y+em*1.6f+gap,c.w-2*pad,.78f);
     }
     return c;
 }

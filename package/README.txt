@@ -199,8 +199,8 @@ Resume where I left off when tuning back in
 
 Try Playlist Mode (experimental)
   Enable Playback > Playlist Mode; Radio Mode remains the default.
-  In a vehicle, open the Custom wheel. Browse with D-pad Up/Down or keyboard
-  Up/Down; play the selected track with Cross/A or Enter.
+  Open the Custom wheel and press D-pad Down / Down to focus the centered playlist.
+  Browse Up/Down, play with Cross/A or Enter, and release focus with Circle/B or Esc.
   Playlist Mode temporarily disables Radio Clock without changing its saved
   preference. YouTube and Plex are supported; local files, Spotify and live streams use the normal view.
 
