@@ -222,7 +222,8 @@ Card playlist_layout(const OverlayState& s,float sw,float sh,Measure measure){
     c.w=std::floor(std::min(sw*.58f,sh*.94f));
     c.x=std::floor((sw-c.w)*.5f);
     if(c.w<em*7)return {};
-    const float top=sh*.20f, bottom=sh*.92f;
+    // Leave the native station title, song and artist above the panel.
+    const float top=sh*.285f, bottom=sh*.92f;
     const Obstacles obstacles(s.corners,sw,sh);
     float limit=bottom;
     for(const auto& b:{obstacles.map,obstacles.directions,obstacles.nameplate,obstacles.vehicle})

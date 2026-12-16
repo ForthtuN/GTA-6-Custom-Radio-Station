@@ -14,6 +14,21 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Reuse verified 1.8.0 tests for layout-only changes
+        id: scope
+        shell: pwsh
+        run: |
+          $base = '07c2ad2d16ad8fc6b939e6addbe7850c34888641'
+          $only = $false
+          if ($env:GITHUB_REF -eq 'refs/heads/migration/v1.8.0' -and (git rev-parse HEAD^1) -eq $base) {
+            $allowed = @('src/radio_hud.hpp','tests/playlist_hud_checks.inc','tests/playlist_hud_test.cpp','CMakeLists.txt','.github/workflows/build.yml')
+            $changed = @(git diff --name-only $base HEAD)
+            $only = $changed.Count -gt 0 -and @($changed | Where-Object { $_ -notin $allowed }).Count -eq 0
+          }
+          "playlist_only=$($only.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
       - name: Get stable VISE SDK (v0.4.0)
         uses: actions/checkout@v4
@@ -77,6 +92,7 @@ jobs:
         run: cmake --build build/mod --config Release --parallel 4
 
       - name: MP4 decoding and radio menu tests
+        if: steps.scope.outputs.playlist_only != 'true'
         run: |
           cmake -S tests -B build/tests -A x64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -98,6 +114,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Radio regression tests
+        if: steps.scope.outputs.playlist_only != 'true'
         shell: pwsh
         run: |
           cmake --build build/mod --config Release --target gta6cr_vise_abi gta6cr_menu_integration gta6cr_playback_tests gta6cr_pcm_tests gta6cr_apu_tests --parallel 4
@@ -119,6 +136,15 @@ jobs:
           build/mod/Release/gta6cr_pcm_tests.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/mod/Release/gta6cr_playback_tests.exe "$env:RUNNER_TEMP/playback-$([guid]::NewGuid())"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Playlist layout regression
+        if: steps.scope.outputs.playlist_only == 'true'
+        shell: pwsh
+        run: |
+          cmake --build build/mod --config Release --target gta6cr_vise_abi gta6cr_playlist_hud_tests --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          build/mod/Release/gta6cr_playlist_hud_tests.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Package

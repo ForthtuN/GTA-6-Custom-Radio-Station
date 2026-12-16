@@ -25,7 +25,7 @@ static int check_playlist_hud(){
         state.corners.vehicle=WheelHud::shown;
         auto card=hud::playlist_layout(state,w,h,measure);
         REQUIRE(card.w>0 && card.h>0 && card.x>=0 && card.y>=0 && card.x+card.w<=w && card.y+card.h<=h);
-        REQUIRE(std::abs(card.x+card.w*.5f-w*.5f)<=1.f && card.y>=h*.20f-1.f);
+        REQUIRE(std::abs(card.x+card.w*.5f-w*.5f)<=1.f && card.y>=h*.285f-1.f);
         const hud::Obstacles obstacles(state.corners,w,h);
         REQUIRE(!obstacles.map.intersects(card.x,card.y,card.w,card.h));
         REQUIRE(!obstacles.vehicle.intersects(card.x,card.y,card.w,card.h));
@@ -41,7 +41,7 @@ static int check_playlist_hud(){
             duration|=l.text=="3:05";
             passive|=l.text=="Tap: Previous | Hold: Control playlist";
         }
-        REQUIRE(index && current && selected && duration && passive && rows>=7 && rows<=9);
+        REQUIRE(index && current && selected && duration && passive && rows>=6 && rows<=9);
         auto has=[](const hud::Card& c,const char* t){return std::any_of(c.labels.begin(),c.labels.end(),[&](const auto& l){return l.text==t;});};
         REQUIRE(has(card,"FortuN Enhanced"));
         for(size_t i=0;i<3;++i)REQUIRE(card.labels[i].x+card.labels[i].width<=card.labels[i+1].x);
@@ -83,6 +83,10 @@ static int check_playlist_hud(){
         auto end=hud::playlist_layout(state,w,h,measure);
         REQUIRE(std::any_of(end.labels.begin(),end.labels.end(),[](const auto& l){return l.text=="Track 9999";}));
         state.playlist_selected=5000;
+        state.corners.map=state.corners.vehicle=WheelHud::hidden;
+        auto clear=hud::playlist_layout(state,w,h,measure);
+        REQUIRE(clear.w==card.w && clear.y>=h*.285f-1.f && clear.y+clear.h<=h*.92f);
+        REQUIRE(has(clear,"FortuN Enhanced"));
     }
     std::cout<<"PASS playlist HUD: bounded rows, clipping, safe area, selection and hidden state.\n";
     return 0;
