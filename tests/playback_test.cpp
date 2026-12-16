@@ -198,6 +198,55 @@ bool clock_off(const std::vector<std::wstring>& files, bool spotify) {
     f.engine.next_track(); CHECK(f.hear("C"));
     return true;
 }
+bool playlist_selection(const std::vector<std::wstring>& files) {
+    Fixture f(files);
+    f.engine.set_radio_clock(false);
+    CHECK(f.hear("A", 0.1));
+    CHECK(!f.engine.playlist_snapshot());
+    f.engine.set_tracks(2, {{"plex-a","Remote A","Artist A",12},
+                            {"plex-b","Remote B","Artist B",12},
+                            {"plex-c","Remote C","Artist C",12}});
+    CHECK(f.engine.select_station(2));
+    CHECK(f.hear("Remote A", 0.1));
+    std::shared_ptr<const fm::PlaylistSnapshot> first;
+    CHECK(f.until([&](const fm::NowPlaying&) {
+        first = f.engine.playlist_snapshot();
+        return first && first->current == 0;
+    }));
+    CHECK(first->station == 2 && first->entries.size() == 3);
+    CHECK(first->entries[2].title == "Remote C" &&
+          first->entries[2].artist == "Artist C" && first->entries[2].duration == 12);
+    CHECK(f.engine.playlist_snapshot() == first);
+    CHECK(!f.engine.select_playlist_track(first->revision, 3));
+    CHECK(f.engine.select_playlist_track(first->revision, 2));
+    CHECK(!f.engine.select_playlist_track(first->revision, 0));
+    CHECK(f.hear("Remote C", 0.1));
+    auto third = f.engine.playlist_snapshot();
+    CHECK(third && third->current == 2 && third->revision != first->revision);
+    CHECK(first->current == 0); // immutable retained view
+    f.engine.set_shuffle(true);
+    std::shared_ptr<const fm::PlaylistSnapshot> shuffled;
+    CHECK(f.until([&](const fm::NowPlaying&) {
+        shuffled = f.engine.playlist_snapshot();
+        return shuffled && shuffled->revision != third->revision;
+    }));
+    CHECK(shuffled->entries.size() == 3 && shuffled->current < 3);
+    CHECK(shuffled->entries[shuffled->current].title == "Remote C");
+    const size_t target = shuffled->current == 0 ? 1 : 0;
+    const auto title = shuffled->entries[target].title;
+    CHECK(f.engine.select_playlist_track(shuffled->revision, target));
+    CHECK(f.hear(title.c_str(), 0.1));
+    auto chosen = f.engine.playlist_snapshot();
+    CHECK(chosen && chosen->current == target && chosen->entries.size() == 3);
+    for (size_t i = 0; i < 3; ++i)
+        CHECK(chosen->entries[i].title == shuffled->entries[i].title);
+    f.engine.set_tracks(2, {{"plex-d","Remote D","",12}});
+    CHECK(!f.engine.select_playlist_track(chosen->revision, 0));
+    CHECK(!f.engine.playlist_snapshot());
+    CHECK(f.engine.select_station(1));
+    CHECK(!f.engine.playlist_snapshot());
+    return true;
+}
 bool detour(const std::vector<std::wstring>& files, bool pause, bool cross_end) {
     Fixture f(files);
     CHECK(f.hear("A", 0.15));
@@ -811,6 +860,7 @@ int wmain(int argc, wchar_t** argv) {
     run("current versus unrelated remote playlist refresh", remote_refresh(files));
     run("clock Off, Spotify detour holds position and order", clock_off(files, true));
     run("clock Off, library detour holds position and order", clock_off(files, false));
+    run("playlist direct selection, immutable revisions and shuffled order", playlist_selection(files));
     run("active YouTube source cancellation and handoff", active_source_handoff(root / L"active-youtube"));
     run("station switch while cache source awaits transfer", station_switch_handoff(root / L"switch-youtube", files));
     run("queued YouTube ID promoted ahead of older cache work", queued_cache_promotion(root / L"queued-youtube"));

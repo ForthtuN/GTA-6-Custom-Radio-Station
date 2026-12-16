@@ -911,6 +911,31 @@ void RadioEngine::stop()
     quit_ = true;
     station_gen_++;
     if (thread_.joinable()) thread_.join();
+    std::lock_guard<std::mutex> lk(playlist_mu_);
+    playlist_view_.reset();
+    playlist_selection_ = {};
+}
+
+std::shared_ptr<const PlaylistSnapshot> RadioEngine::playlist_snapshot() const
+{
+    std::lock_guard<std::mutex> lk(playlist_mu_);
+    if (quit_ || !playlist_view_ || playlist_gen_ != station_gen_.load() ||
+        playlist_view_->station != station_.load() || reshuffle_req_.load())
+        return {};
+    return playlist_view_;
+}
+
+bool RadioEngine::select_playlist_track(uint64_t revision, size_t index)
+{
+    std::lock_guard<std::mutex> lk(playlist_mu_);
+    if (quit_ || !playlist_view_ || playlist_view_->revision != revision ||
+        playlist_view_->station != station_.load() || index >= playlist_view_->entries.size() ||
+        reshuffle_req_.load()) return false;
+    int expected = playlist_gen_;
+    if (!station_gen_.compare_exchange_strong(expected, expected + 1)) return false;
+    playlist_selection_ = {expected + 1, playlist_view_->station, index};
+    playlist_view_.reset();
+    return true;
 }
 
 void RadioEngine::set_playing(bool p) { playing_ = p; }
@@ -988,8 +1013,13 @@ int RadioEngine::visible_pos(int i) const
 
 void RadioEngine::set_shuffle(bool on)
 {
-    shuffle_ = on;
-    reshuffle_req_ = true;
+    {
+        std::lock_guard<std::mutex> lk(playlist_mu_);
+        shuffle_ = on;
+        reshuffle_req_ = true;
+        playlist_view_.reset();
+        playlist_selection_ = {};
+    }
     if (is_spotify(station_.load())) spotify_set_shuffle(on);
 }
 
@@ -1022,6 +1052,9 @@ void RadioEngine::set_tracks(int station, std::vector<YtTrack> tracks)
         if (!plex_track(t.id)) ids.push_back(t.id);   // Plex songs are measured as the files they become
     if (!ids.empty()) level_note_youtube(ids);
     yt_[station] = std::make_shared<const std::vector<YtTrack>>(std::move(tracks));
+    std::lock_guard<std::mutex> pl(playlist_mu_);
+    if (playlist_view_ && playlist_view_->station == station) playlist_view_.reset();
+    if (playlist_selection_.station == station) playlist_selection_ = {};
 }
 
 int RadioEngine::track_list_state(int station)
@@ -1152,7 +1185,7 @@ void RadioEngine::worker()
         m.playlist = tracks;
         m.order = order;
         m.cur_pos = cur_pos;
-        m.played_s = (double)played / src->rate + away_s;
+        m.played_s = (double)played / src->rate + (clock_on_ ? away_s : 0);
         m.at = radio_s;
         m.song = current_song;
     };
@@ -1170,12 +1203,38 @@ void RadioEngine::worker()
     LevelConfig track_level;
     bool lev_known = true;                // the playing song's gain is known (or it isn't leveled)
     unsigned long long lev_poll = 0;
+    auto publish_playlist = [&](int st, int gen) {
+        if (!stations_[st].youtube || !tracks || order.empty() || cur_pos >= order.size()) {
+            std::lock_guard<std::mutex> pl(playlist_mu_);
+            playlist_view_.reset();
+            return;
+        }
+        auto view = std::make_shared<PlaylistSnapshot>();
+        view->station = st;
+        view->current = cur_pos;
+        view->entries.reserve(order.size());
+        for (const size_t index : order) {
+            const auto& t = (*tracks)[index];
+            view->entries.push_back({t.title, t.artist, t.duration});
+        }
+        std::lock_guard<std::mutex> yl(yt_mu_);
+        std::lock_guard<std::mutex> pl(playlist_mu_);
+        if (quit_ || station_gen_.load() != gen || station_.load() != st ||
+            reshuffle_req_.load() || tracks != yt_[st]) {
+            playlist_view_.reset();
+            return;
+        }
+        view->revision = ++playlist_revision_;
+        playlist_gen_ = gen;
+        playlist_view_ = std::move(view);
+    };
     while (!quit_) {
         if (count() == 0) { Sleep(200); continue; }
 
         // Spotify plays its own audio: the engine only steers it and reports its song.
         const int gen = station_gen_.load();
         const int st = station_.load();
+        if (!clock_on_) { away_s = clock_skip_s = 0; clock_walk = 0; }
         if (!src || gen != src_gen || st != src_station) pcm_wait_since = 0;
         const bool spot = is_spotify(st);
         {
@@ -1352,20 +1411,50 @@ void RadioEngine::worker()
             }
             if (m.valid) {
                 order_pos = m.cur_pos;   // its song again, then on by the time it "played" meanwhile
-                back_s = m.played_s + (radio_s - m.at);
+                back_s = m.played_s + (clock_on_ ? radio_s - m.at : 0);
                 log_("custom-radio: radio clock: back on %s after %.0f s", narrow(stations_[st].name).c_str(), radio_s - m.at);
             }
             m.valid = false;
         } else if (selecting && (shuffle_changed || latest != tracks)) {
             tracks = latest;
             reshuffle();
+            // A live shuffle change rebuilds the order while the decoder keeps
+            // playing. Locate that exact song in the rebuilt remote order.
+            if (shuffle_changed && src && st == src_station && gen == src_gen &&
+                tracks && stations_[st].youtube) {
+                for (size_t i = 0; i < order.size(); ++i) {
+                    if (song_key(st, i) == current_song) {
+                        cur_pos = i;
+                        order_pos = i + 1;
+                        publish_playlist(st, gen);
+                        break;
+                    }
+                }
+            }
         }
+        size_t selected = SIZE_MAX;
+        {
+            std::lock_guard<std::mutex> pl(playlist_mu_);
+            if (playlist_selection_.generation == gen && playlist_selection_.station == st &&
+                !switched && !shuffle_changed && latest == tracks &&
+                playlist_selection_.index < order.size())
+                selected = playlist_selection_.index;
+            if (playlist_selection_.generation <= gen) playlist_selection_ = {};
+        }
+        if (station_gen_.load() != gen || station_.load() != st) continue;
         if (!src || gen != src_gen || st != src_station) {
             const bool user_change = src && (gen != src_gen || st != src_station);
             if (user_change) { away_s = 0; clock_skip_s = 0; clock_walk = 0; }   // you picked something: no skipping
             if (back_s >= 0) { away_s = 0; clock_skip_s = back_s; clock_walk = 0; }
             src.reset();
-            if (user_change) out.flush();
+            if (user_change || selected != SIZE_MAX) out.flush();
+            if (selected != SIZE_MAX) {
+                order_pos = selected;
+                away_s = clock_skip_s = 0;
+                clock_walk = 0;
+                track_cmd_ = 0;
+                seek_ms_ = 0;
+            }
             const Station& s = stations_[st];
             if (s.youtube) {
                 if (!tracks || tracks->empty()) {   // still loading the playlist (or it failed): wait, don't spin
@@ -1506,6 +1595,7 @@ void RadioEngine::worker()
                 Sleep(1000);
                 continue;
             }
+            publish_playlist(st, gen);
         }
 
         // Radio clock: back after time away: on through the current song, then the next ones.
@@ -1517,6 +1607,10 @@ void RadioEngine::worker()
             if (len && target >= len) {
                 clock_skip_s = adv - (double)(len - std::min(len, played)) / src->rate;
                 clock_walk = 0;
+                {
+                    std::lock_guard<std::mutex> pl(playlist_mu_);
+                    playlist_view_.reset();
+                }
                 src.reset();   // finished while you were away: the next song takes the rest
                 out.flush();
                 continue;
@@ -1540,6 +1634,10 @@ void RadioEngine::worker()
             const int64_t target = std::max<int64_t>(0, (int64_t)played + step);
             const uint64_t len = src->length();
             if (len && (uint64_t)target >= len) {
+                {
+                    std::lock_guard<std::mutex> pl(playlist_mu_);
+                    playlist_view_.reset();
+                }
                 src.reset();            // past the end: next song
                 out.flush();
                 continue;
@@ -1657,6 +1755,10 @@ void RadioEngine::worker()
             np_pos_ = played;
         }
         if ((read_status == PcmReadStatus::eof || read_status == PcmReadStatus::failed) && !cancelled()) {
+            {
+                std::lock_guard<std::mutex> pl(playlist_mu_);
+                playlist_view_.reset();
+            }
             if (read_status == PcmReadStatus::failed && sent_audio && stations_[src_station].youtube)
                 log_("custom-radio: [%s] %s: decoder failed, moving on",
                      narrow(stations_[src_station].name).c_str(), src->title.c_str());

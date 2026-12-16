@@ -296,6 +296,8 @@ int wmain(int argc, wchar_t **argv) {
     }
     REQUIRE(!defaults.count("key_menu") && !defaults.count("pad_menu"));
     REQUIRE(Config{}.radio_clock && !Config{}.pause_unfocused);
+    REQUIRE(!Config{}.playlist_mode && defaults.at("playlist_mode")=="0");
+    REQUIRE(parse_config("playlist_mode=1\nradio_clock=1\n").playlist_mode);
     REQUIRE(defaults.at("radio_clock")=="1" && defaults.at("pause_when_unfocused")=="0");
     REQUIRE(defaults.at("volume") == "90" && defaults.at("now_playing") == "1");
     REQUIRE(defaults.count("key_add_youtube") == 0 && defaults.count("pad_add_youtube") == 0);
@@ -461,6 +463,19 @@ int wmain(int argc, wchar_t **argv) {
     REQUIRE(defaults.at("pad_wheel_next_track")=="UP" && defaults.at("pad_wheel_prev_track")=="DOWN");
     REQUIRE(upgrade_config.pad_wheel_next_track==parse_pad("UP") && upgrade_config.pad_wheel_prev_track==parse_pad("DOWN"));
     REQUIRE(save_option(*fm::menu::field("pad_wheel_prev_track"),"DOWN","L1+DOWN").empty());
+    {
+        const auto* mode = fm::menu::field("playlist_mode");
+        const auto* clock = fm::menu::field("radio_clock");
+        REQUIRE(!g_cfg.playlist_mode && g_cfg.radio_clock);
+        REQUIRE(save_option(*mode,"0","1").empty() && g_cfg.playlist_mode && g_cfg.radio_clock);
+        REQUIRE(load_config((root/L"radio.ini").wstring()).playlist_mode);
+        REQUIRE(save_option(*clock,"1","0").empty() && g_cfg.playlist_mode && !g_cfg.radio_clock);
+        REQUIRE(save_option(*mode,"1","0").empty() && !g_cfg.playlist_mode && !g_cfg.radio_clock);
+        REQUIRE(save_option(*clock,"0","1").empty() && g_cfg.radio_clock);
+        REQUIRE(save_option(*mode,"0","1").empty() && g_cfg.radio_clock);
+        REQUIRE(save_option(*mode,"1","0").empty() && !g_cfg.playlist_mode && g_cfg.radio_clock);
+        REQUIRE(!load_config((root/L"radio.ini").wstring()).playlist_mode);
+    }
     REQUIRE(g_cfg.pad_wheel_prev_track==parse_pad("L1+DOWN"));
     REQUIRE(save_option(*fm::menu::field("pad_wheel_prev_track"),"L1+DOWN","DOWN").empty());
     REQUIRE(save_option(*fm::menu::field("pad_wheel_next_track"),"UP","").empty());

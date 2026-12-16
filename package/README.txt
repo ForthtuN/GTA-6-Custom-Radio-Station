@@ -197,6 +197,13 @@ Resume where I left off when tuning back in
   you're tuned away or out of range. Pausing stops the clock. Spotify and live
   streams are excluded.
 
+Try Playlist Mode (experimental)
+  Enable Playback > Playlist Mode; Radio Mode remains the default.
+  In a vehicle, open the Custom wheel. Browse with D-pad Up/Down or keyboard
+  Up/Down; play the selected track with Cross/A or Enter.
+  Playlist Mode temporarily disables Radio Clock without changing its saved
+  preference. YouTube and Plex are supported; local files, Spotify and live streams use the normal view.
+
 Even out quiet and loud songs
   Playback > Even out song volume is on by default. Custom uses ReplayGain tags or
   measures the track. Adjust the target under Advanced > Audio. Changes start with

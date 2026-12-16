@@ -20,6 +20,7 @@
 
 #include "custom_logo.hpp"
 #include "radio_engine.hpp"
+#include "playlist_input.hpp"
 #include "wheel_probe.hpp"
 #include "wheel_inject.hpp"
 #include "world_mix.hpp"
@@ -211,6 +212,7 @@ struct Config {
     bool mute_game_radio = true;
     bool shuffle = true;
     bool radio_clock = true;
+    bool playlist_mode = false;      // experimental Custom queue view; Radio Mode remains default
     int  volume = 90;
     int  start_station = 0;
     bool pause_unfocused = false;
@@ -345,6 +347,8 @@ const char kDefaultIni[] =
     "; Radio clock: 1 = Custom keeps \"playing\" while you're away (another station, radio off, out of\n"
     "; range); when you come back you hear where it got to, like the game's stations. 0 = it waits.\n"
     "radio_clock=1\n"
+    "; Playlist Mode: browse and select tracks on the Custom radio wheel (experimental).\n"
+    "playlist_mode=0\n"
     "volume=90\n"
     "pause_when_unfocused=0\n"
     "; wheel mode: 1 = show the song title and artist on the radio wheel's own song lines\n"
@@ -647,6 +651,7 @@ Config parse_config(const std::string& text)
         else if (k == "MUTE_GAME_RADIO") c.mute_game_radio = atoi(v.c_str()) != 0;
         else if (k == "SHUFFLE") c.shuffle = atoi(v.c_str()) != 0;
         else if (k == "RADIO_CLOCK") c.radio_clock = atoi(v.c_str()) != 0;
+        else if (k == "PLAYLIST_MODE") c.playlist_mode = atoi(v.c_str()) != 0;
         else if (k == "VOLUME") c.volume = atoi(v.c_str());
         else if (k == "START_STATION") c.start_station = atoi(v.c_str());
         else if (k == "PAUSE_WHEN_UNFOCUSED") c.pause_unfocused = atoi(v.c_str()) != 0;
@@ -2187,14 +2192,40 @@ void VISE_CALL on_tick(void*, double dt)
     }
     const bool wheel_open=menu_open && in_vehicle;
     const bool speaker_input=menu_open && !in_vehicle;
+    // The playlist is a Custom-only view of the worker's immutable play order.
+    // Authoritative native visibility and the held opener are required, not the
+    // longer visual fade or a nearby speaker. Other radio controls retain their
+    // original query-freshness checks.
+    static fm::PlaylistNavigation playlist_nav;
+    const bool playlist_allowed = g_cfg.playlist_mode && allowed && in_vehicle &&
+        g_custom_live && session.visible && !session.fade.exiting && opener_held &&
+        hud == fm::WheelHud::shown;
+    const auto playlist = playlist_allowed ? g_engine.playlist_snapshot() : nullptr;
+    const bool playlist_view = playlist && playlist->station == g_engine.station_index() &&
+        !playlist->entries.empty();
+    unsigned playlist_keys = 0;
+    if (playlist_allowed) {
+        if ((g_pad_now & XINPUT_GAMEPAD_DPAD_UP) ||
+            (GetAsyncKeyState(VK_UP)&0x8000)) playlist_keys |= fm::PlaylistNavigation::up;
+        if ((g_pad_now & XINPUT_GAMEPAD_DPAD_DOWN) ||
+            (GetAsyncKeyState(VK_DOWN)&0x8000)) playlist_keys |= fm::PlaylistNavigation::down;
+        if ((g_pad_now & XINPUT_GAMEPAD_A) ||
+            (GetAsyncKeyState(VK_RETURN)&0x8000)) playlist_keys |= fm::PlaylistNavigation::accept;
+    }
+    const bool choose_playlist = playlist_nav.update(playlist_view ? playlist.get() : nullptr, playlist_keys);
+    if (choose_playlist && g_engine.select_playlist_track(playlist->revision, playlist_nav.selected)) {
+        resume_after_pause("selected playlist track");
+        g_np_skip_ms = now;
+        logf("custom-radio: playlist selected track %zu", playlist_nav.selected + 1);
+    }
     {
         const bool wheel=wheel_open && g_custom_live;
         const bool selected_for_skip=custom_selected_prev || speaker_input;
-        const int step=track_step(k_ntrack && selected_for_skip,k_ptrack && selected_for_skip,
+        const int step=playlist_view ? 0 : track_step(k_ntrack && selected_for_skip,k_ptrack && selected_for_skip,
                                   wheel || speaker_input,menu_seen,now);
         const auto held_key=[&](int key){return focused && key && (GetAsyncKeyState(key)&0x8000);};
         const auto sample=seek_sample(session,in_vehicle,menu_open,g_custom_live,hud,menu_seen,now);
-        const int seek=wheel_seek.poll(allowed && sample && g_active && !g_user_paused && !step,sample,now,g_lt,g_rt,
+        const int seek=wheel_seek.poll(allowed && sample && g_active && !g_user_paused && !step && !choose_playlist,sample,now,g_lt,g_rt,
                                        held_key(g_cfg.key_scrub_fwd),held_key(g_cfg.key_scrub_back),g_cfg.scrub_step);
         if(step) {
             if(step>0)g_engine.next_track(); else g_engine.prev_track();
@@ -2377,12 +2408,14 @@ void VISE_CALL on_tick(void*, double dt)
         auto held = [&](WORD c) {
             return c && !(playback_gate.blocked & c) && (g_pad_now & c) == c && (g_pad_now & shoulders & ~c) == 0;
         };
+        const WORD playlist_pad = XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_A;
+        const auto available = [&](WORD chord) { return !playlist_view || !(chord & playlist_pad); };
         const bool wheel_controls = g_cfg.wheel_volume && menu_open;
-        const bool up = wheel_controls && held(g_cfg.pad_wheel_vol_up);
-        const bool down = wheel_controls && held(g_cfg.pad_wheel_vol_down);
+        const bool up = wheel_controls && available(g_cfg.pad_wheel_vol_up) && held(g_cfg.pad_wheel_vol_up);
+        const bool down = wheel_controls && available(g_cfg.pad_wheel_vol_down) && held(g_cfg.pad_wheel_vol_down);
         if (!menu_open && !session.visible) g_vol_ms = 0;   // the volume bar goes with the wheel
         // Next source on Custom: ignore extra bumpers here too.
-        if (((wheel_open && g_custom_live) || speaker_input) && g_engine.visible_count() > 1 && pad_combo(g_cfg.pad_wheel_source) &&
+        if (((wheel_open && g_custom_live) || speaker_input) && g_engine.visible_count() > 1 && available(g_cfg.pad_wheel_source) && pad_combo(g_cfg.pad_wheel_source) &&
             (g_pad_now & shoulders & ~g_cfg.pad_wheel_source) == 0) {
             g_engine.next_station();
             resume_after_pause("switched source");
@@ -2403,7 +2436,7 @@ void VISE_CALL on_tick(void*, double dt)
         }
     }
     if (g_song_state == 0 && g_cfg.wheel_mode &&
-        (g_cfg.song_bar || g_cfg.wheel_volume || g_cfg.show_controls || g_cfg.now_playing)) {
+        (g_cfg.song_bar || g_cfg.wheel_volume || g_cfg.show_controls || g_cfg.now_playing || g_cfg.playlist_mode)) {
         fm::overlay_start(&logf);
         g_song_state = 1;
     }
@@ -2419,6 +2452,11 @@ void VISE_CALL on_tick(void*, double dt)
             logf("bar: %s", show ? "shown" : "hidden");
         }
         fm::OverlayState o;
+        o.playlist_open = playlist_view && playlist->station == g_engine.station_index();
+        if (o.playlist_open) {
+            o.playlist = playlist;
+            o.playlist_selected = playlist_nav.selected;
+        }
         if(session.visible)o.wheel_fade=session.fade;
         o.show = show;
         o.seek_prompts = show && (speaker || g_custom_live);
@@ -2440,7 +2478,7 @@ void VISE_CALL on_tick(void*, double dt)
         o.game_w = g_game_w;
         o.game_h = g_game_h;
         o.wheel_open = g_cfg.show_controls && input && (wheel_visible || speaker);
-        if (o.wheel_open) {
+        if (o.wheel_open || o.playlist_open) {
             o.controls = controls_list(g_custom_live,speaker);
             o.controls_title = (g_custom_live || speaker) ? "FortuN Enhanced" : "RADIO CONTROLS";
         }
@@ -2505,7 +2543,7 @@ void VISE_CALL on_tick(void*, double dt)
             (frame<=o.np_ms || frame-o.np_ms<(o.np_hold_s+.5f)*1000.f);
         static fm::hud::CornerTracker corners;
         const auto context=corners.update(frame,in_vehicle,same_car,menu_open || session.visible,card?o.np_ms:0);
-        if(o.wheel_open || card)o.corners=visible_corners(frame,context);
+        if(o.wheel_open || o.playlist_open || card)o.corners=visible_corners(frame,context);
         const uint32_t c = g_cfg.bar_color;
         o.fill[0] = (uint8_t)(c >> 24); o.fill[1] = (uint8_t)(c >> 16);
         o.fill[2] = (uint8_t)(c >> 8);  o.fill[3] = (uint8_t)c;
@@ -2849,7 +2887,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         g_watch = std::thread(watch_music, dir + L"\\music", files);
     }
     g_engine.start(&logf, std::move(stations), std::move(files), g_cfg.shuffle, g_cfg.volume, start);
-    g_engine.set_radio_clock(g_cfg.radio_clock);
+    g_engine.set_radio_clock(g_cfg.radio_clock && !g_cfg.playlist_mode);
     {
         fm::SpotifyConfig sc;
         sc.player = g_cfg.spotify_player;

@@ -1,8 +1,40 @@
 #include "../src/radio_hud.hpp"
 #include "../src/menu_shared_pause.hpp"
+#include "playlist_hud_checks.inc"
+static int check_playlist_navigation(){
+    fm::PlaylistSnapshot q;
+    q.revision=1; q.station=2; q.current=1; q.entries.resize(3);
+    using Nav=fm::PlaylistNavigation;
+    Nav nav;
+    REQUIRE(!nav.update(&q,Nav::accept) && nav.selected==1);
+    REQUIRE(!nav.update(&q,Nav::accept) && nav.selected==1);
+    REQUIRE(!nav.update(&q,0));
+    REQUIRE(!nav.update(&q,Nav::up) && nav.selected==0);
+    REQUIRE(!nav.update(&q,Nav::up) && nav.selected==0);
+    REQUIRE(!nav.update(&q,0));
+    REQUIRE(!nav.update(&q,Nav::down|Nav::accept) && nav.selected==1);
+    REQUIRE(!nav.update(&q,0));
+    REQUIRE(!nav.update(&q,Nav::down) && nav.selected==2);
+    REQUIRE(!nav.update(&q,0));
+    REQUIRE(!nav.update(&q,Nav::down) && nav.selected==2);
+    REQUIRE(!nav.update(&q,0));
+    REQUIRE(nav.update(&q,Nav::accept));
+    REQUIRE(!nav.update(&q,Nav::accept));
+    REQUIRE(!nav.update(nullptr,Nav::accept) && !nav.active);
+    REQUIRE(!nav.update(&q,Nav::accept) && nav.selected==1);
+    q.revision=2; q.current=0;
+    REQUIRE(!nav.update(&q,Nav::down) && nav.selected==0);
+    REQUIRE(!nav.update(&q,0));
+    REQUIRE(!nav.update(&q,Nav::up|Nav::down) && nav.selected==0);
+    q.station=3; q.current=SIZE_MAX;
+    REQUIRE(!nav.update(&q,Nav::accept) && nav.selected==0);
+    std::cout<<"PASS playlist input: edges, bounds, simultaneous buttons, close/reopen and revision change.\n";
+    return 0;
+}
 // No game, graphics, real profile or filesystem activity. Use the same native
 // data model and Rust publication boundary that on_tick uses.
 static int check_native_radio(){
+    if(check_playlist_navigation() || check_playlist_hud())return 1;
     using namespace fm::menu;
     using List=std::vector<std::pair<std::string,std::string>>;
     List music{{"a/song.mp3","song.mp3"},{"b/song.mp3","song.mp3"}};
@@ -112,7 +144,10 @@ static int check_native_radio(){
         REQUIRE(help.find("Saves automatically.")==std::string::npos);
     }
     REQUIRE(!field("pad_scrub_hold") && ix("pad_scrub_hold")==n.items().size());
-    REQUIRE(expected==51 && hidden==36);
+    REQUIRE(expected==52 && hidden==36);
+    REQUIRE(row("playlist_mode").label=="Playlist Mode" && row("playlist_mode").tab=="PLAYBACK");
+    REQUIRE(row("playlist_mode").help.find("Radio Clock")!=std::string::npos);
+    REQUIRE(row("playlist_mode").help.find("Spotify and live streams")!=std::string::npos);
     REQUIRE(row("volume").label=="Custom Radio (%)" && row("game_radio_volume").label=="Built-in stations (%)");
     REQUIRE(row("volume").help.find("100%")!=std::string::npos);
     REQUIRE(row("key_pause").label=="Play / pause: Pause");
@@ -121,7 +156,7 @@ static int check_native_radio(){
     REQUIRE(row("now_playing").help.find("\nEvery song:")!=std::string::npos);
     REQUIRE(row("spotify_player").help.find("\nWeb player:")!=std::string::npos);
     REQUIRE(row("world_genre").help.find("\nOff:")!=std::string::npos);
-    std::cout<<"PASS menu copy: 51 settings; separate defaults, controls, options and tips.\n";
+    std::cout<<"PASS menu copy: 52 settings; separate defaults, controls, options and tips.\n";
     REQUIRE(row("volume").current==78 && row("volume").help.find("90%")!=std::string::npos);
     REQUIRE(change("volume",62) && change("volume",63) && !saves);
     REQUIRE(n.update(UINT64_MAX) && saves==1 && data["volume"]=="63");
@@ -245,7 +280,7 @@ static int check_native_radio(){
     }
     REQUIRE(controls==std::vector<std::string>({"CONTROLLER - RADIO WHEEL","KEYBOARD SHORTCUTS"}));
     REQUIRE(advanced==std::vector<std::string>({"AUDIO","PLAYBACK","YOUTUBE","SPOTIFY","CONTROLLER - ANYTIME"}));
-    REQUIRE(n.items().size()==53);
+    REQUIRE(n.items().size()==54);
     REQUIRE(change("key_vol_down") && change("record") && n.input("[",false,true) && change("save"));
     REQUIRE(change("key_vol_up") && change("record") && n.input("]",false,true) && change("save"));
     REQUIRE(command(8,"key_vol_up") && data["key_vol_up"]=="=" && data["key_vol_down"]=="[");

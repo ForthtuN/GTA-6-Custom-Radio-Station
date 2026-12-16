@@ -420,20 +420,24 @@ void run()
             const float age = (GetTickCount64() - s.np_ms) / 1000.f;
             np_k = age < s.np_hold_s ? 1.f : std::max(0.f, 1.f - (age - s.np_hold_s) / 0.5f);
         }
-        const bool ctl=ingame && pnl && pfont && opacity && s.wheel_open && !s.controls.empty();
-        const bool playing=ingame && npw && np_k>0 && pfont && tfont;
+        const bool playlist=ingame && pnl && pfont && opacity && s.playlist_open && s.playlist && !s.playlist->entries.empty();
+        const bool ctl=ingame && pnl && pfont && opacity && s.wheel_open && !s.controls.empty() && !playlist;
+        const bool playing=ingame && npw && np_k>0 && pfont && tfont && !playlist;
         HFONT faces[]={label_font?label_font:pfont,tfont,hfont?hfont:tfont,pfont};
-        auto cards=hud::layout(s,float(rc.right),float(rc.bottom),ctl,playing,
-            [&](hud::Face face,const std::string& t){
+        auto measure=[&](hud::Face face,const std::string& t){
                 const SIZE sz=text_extent(faces[face],t);
                 return hud::Size{float(sz.cx),float(sz.cy)};
-            });
+            };
+        auto cards=hud::layout(s,float(rc.right),float(rc.bottom),ctl,playing,measure);
+        if(playlist)cards.controls=hud::playlist_layout(s,float(rc.right),float(rc.bottom),measure);
         auto panel=[&](HWND wnd,Canvas& canvas,const hud::Card& card,std::string& last,float fade){
             const int x=org.x+int(card.x), y=org.y+int(card.y);
             std::string key=std::to_string(x)+","+std::to_string(y)+","+std::to_string(card.w)+","+
                             std::to_string(card.h)+","+std::to_string(int(std::lround(fade*255)));
             for(const auto& t:card.labels)key+="|"+t.text;
             for(const auto& g:card.glyphs)key+="|"+g.key+(g.image?g.image:"");
+            if(playlist && wnd==pnl)key+="|playlist:"+std::to_string(s.playlist->revision)+","+
+                std::to_string(s.playlist_selected)+","+std::to_string(s.playlist->current);
             if(key==last)return;
             last.clear();
             if(!canvas.resize(int(card.w),int(card.h)))return;
@@ -453,7 +457,7 @@ void run()
                 nvis = true;
             }
         }
-        if (!ctl) {
+        if ((!ctl && !playlist) || cards.controls.w<=0 || cards.controls.h<=0) {
             if (pvis) { ShowWindow(pnl, SW_HIDE); pvis = false; pkey.clear(); }
         } else {
             panel(pnl,pcanvas,cards.controls,pkey,reveal);
@@ -747,13 +751,15 @@ bool bridge_draw(const fm::UiBridge* b)
         src_k = age < 2.5f ? 1.f : std::max(0.f, 1.f - (age - 2.5f) / 0.5f);
     }
     if(s.wheel_source)src_k*=reveal;
-    const bool ctl=reveal>0.f && s.wheel_open && !s.controls.empty();
+    const bool playlist=reveal>0.f && s.playlist_open && s.playlist && !s.playlist->entries.empty();
+    const bool ctl=reveal>0.f && s.wheel_open && !s.controls.empty() && !playlist;
     float np_k = 0.f;
     if (s.np_ms && !s.np_title.empty()) {
         const float age = (GetTickCount64() - s.np_ms) / 1000.f;
         np_k = age < s.np_hold_s ? 1.f : std::max(0.f, 1.f - (age - s.np_hold_s) / 0.5f);
     }
-    if (!song && vol_k <= 0 && src_k <= 0 && !ctl && np_k <= 0) return true;
+    if(playlist)np_k=0;
+    if (!song && vol_k <= 0 && src_k <= 0 && !ctl && !playlist && np_k <= 0) return true;
 
     // VISE's overlay draws in the swap chain's pixels (see install_size_watch); the window when unknown.
     g_sc_game = g_bridge_game;
@@ -836,16 +842,17 @@ bool bridge_draw(const fm::UiBridge* b)
             font=g_font_times;
         }
     }
-    if(ctl || np_k>0){
+    if(ctl || playlist || np_k>0){
         const uint32_t faces[]={g_font_labels?g_font_labels:g_font_ctl,g_font_np?g_font_np:g_font_ctl,
                                 g_font_head?g_font_head:g_font_ctl,g_font_ctl};
-        auto cards=fm::hud::layout(s,sw,sh,ctl,np_k>0,
-            [&](fm::hud::Face face,const std::string& t){
+        auto measure=[&](fm::hud::Face face,const std::string& t){
                 font=faces[face];
                 float w,h;
                 text_size(t,w,h);
                 return fm::hud::Size{w,h};
-            });
+            };
+        auto cards=fm::hud::layout(s,sw,sh,ctl,np_k>0,measure);
+        if(playlist)cards.controls=fm::hud::playlist_layout(s,sw,sh,measure);
         auto panel=[&](const fm::hud::Card& card,float fade){
             for(const auto& box:card.boxes)
                 b->draw_rect(b->ctx,card.x+box.x,card.y+box.y,box.w,box.h,box.r,box.g,box.b,box.a*fade,box.radius);
@@ -856,7 +863,7 @@ bool bridge_draw(const fm::UiBridge* b)
             font=g_font_ctl;
             for(const auto& g:card.glyphs)glyph(g,card.x,card.y,fade);
         };
-        if(ctl)panel(cards.controls,reveal);
+        if((ctl || playlist) && cards.controls.w>0 && cards.controls.h>0)panel(cards.controls,reveal);
         if(np_k>0)panel(cards.track,np_k);
         font=g_font_times;
     }

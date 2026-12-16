@@ -5,6 +5,7 @@
 #include "menu_prompts.hpp"
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 
 // The bridge and layered-window fallback use the same safe area, font roles
 // and measurements. All positions inside a card are relative to its top left.
@@ -196,6 +197,89 @@ struct Obstacles {
         return top;
     }
 };
+
+// Keep the playlist in the left safe column, away from the native wheel's
+// central track details and right-hand vehicle stats. Only visit visible rows.
+template<class Measure>
+Card playlist_layout(const OverlayState& s,float sw,float sh,Measure measure){
+    Card c;
+    if(!s.playlist_open || !s.playlist || s.playlist->entries.empty() || sw<=0 || sh<=0)return c;
+    const auto& p=*s.playlist;
+    const size_t count=p.entries.size(), selected=std::min(s.playlist_selected,count-1);
+    const float em=std::max(1.f,measure(button,"Ag").h);
+    const float pad=em*.55f, gap=em*.25f;
+    const float inset=std::max(0.f,(sw-sh*16.f/9.f)*.5f);
+    c.x=std::ceil(inset+sw*.0165f);
+    c.w=std::floor(std::min(sw*.30f,sh*.50f));
+    if(c.w<em*7)return {};
+    const float top=sh*.045f, bottom=sh*.955f;
+    const Obstacles obstacles(s.corners,sw,sh);
+    float limit=bottom;
+    for(const auto& b:{obstacles.map,obstacles.directions,obstacles.nameplate,obstacles.vehicle})
+        if(b.intersects(c.x,top,c.w,bottom-top))limit=std::min(limit,b.y-gap);
+    const float row=std::max(em*2.35f,measure(body,"Ag").h*2+gap*2);
+    const float head=measure(heading,"PLAYLIST").h+pad*2+gap;
+    const auto source=std::find_if(s.controls.begin(),s.controls.end(),[](const ControlHint& h){return h.action=="Next source";});
+    const bool source_hint=source!=s.controls.end();
+    const float footer=(source_hint?4:3)*(em+gap)+pad;
+    const int capacity=std::min(9,int(std::floor((limit-top-head-footer)/row)));
+    if(capacity<1)return {};
+    const size_t rows=std::min(count,size_t(capacity));
+    const size_t first=std::min(selected>rows/2 ? selected-rows/2 : size_t(0),count-rows);
+    c.h=std::ceil(head+rows*row+footer);
+    c.y=std::floor(limit-c.h);
+    // Bound the bytes before measuring: pathological metadata must not turn a
+    // frame into a huge allocation. Cut only on UTF-8 character boundaries.
+    auto label=[&](Face face,std::string_view value,float x,float cy,float width,float shade=1.f){
+        if(width<=0)return;
+        size_t end=std::min(value.size(),size_t(256));
+        while(end && end<value.size() && (value[end]&0xc0)==0x80)--end;
+        std::string t(value.substr(0,end));
+        for(char& ch:t)if(static_cast<unsigned char>(ch)<32)ch=' ';
+        auto size=measure(face,t);
+        if(end<value.size() || size.w>width){
+            if(measure(face,"...").w>width)return;
+            size_t lo=0,hi=t.size();
+            while(lo<hi){
+                const size_t mid=(lo+hi+1)/2;
+                size_t n=mid;
+                while(n && n<t.size() && (t[n]&0xc0)==0x80)--n;
+                if(measure(face,t.substr(0,n)+"...").w<=width)lo=mid;
+                else hi=mid-1;
+            }
+            while(lo && lo<t.size() && (t[lo]&0xc0)==0x80)--lo;
+            t.resize(lo);t+="...";size=measure(face,t);
+        }
+        c.labels.push_back({face,std::move(t),x,cy-size.h*.5f,size.w,size.h,shade});
+    };
+    c.boxes.push_back({0,0,c.w,c.h,.09f,.085f,.145f,.94f,0});
+    label(heading,"PLAYLIST",pad,head*.43f,c.w*.56f-pad);
+    label(body,std::to_string(selected+1)+" / "+std::to_string(count),c.w*.58f,head*.43f,c.w*.42f-pad,.83f);
+    c.boxes.push_back({pad,head-gap,c.w-2*pad,std::max(1.f,sh/720.f),1.f,.53f,.71f,.98f,0});
+    const float textx=pad+em*1.35f;
+    for(size_t j=0;j<rows;++j){
+        const size_t i=first+j;
+        const auto& e=p.entries[i];
+        const float y=head+j*row;
+        if(i==selected){
+            c.boxes.push_back({gap,y+1,c.w-2*gap,row-2,.35f,.20f,.30f,.98f,0});
+            c.boxes.push_back({gap,y+1,std::max(2.f,em*.12f),row-2,1.f,.53f,.71f,1.f,0});
+        }
+        if(i==p.current)label(button,">",pad,y+row*.5f,em,1.f);
+        label(body,e.title.empty()?std::string_view("Untitled"):std::string_view(e.title),textx,y+row*.27f,c.w-textx-pad);
+        label(button,e.artist,textx,y+row*.73f,c.w-textx-pad,.73f);
+    }
+    const float y=head+rows*row;
+    label(button,"D-pad Up/Down / Up/Down: Browse",pad,y+em*.6f,c.w-2*pad,.94f);
+    label(button,s.xbox_names?"A / Enter: Play":"Cross / Enter: Play",pad,y+em*1.6f+gap,c.w-2*pad,.94f);
+    label(button,"Release wheel: Close",pad,y+em*2.6f+gap*2,c.w-2*pad,.78f);
+    if(source_hint){
+        std::string keys=source->buttons;
+        if(!source->keyboard.empty())keys+=(keys.empty()?"":" / ")+source->keyboard;
+        label(button,keys+": Next source",pad,y+em*3.6f+gap*3,c.w-2*pad,.78f);
+    }
+    return c;
+}
 
 template<class Measure>
 Cards layout(const OverlayState& s,float sw,float sh,bool controls,bool playing,Measure measure){
