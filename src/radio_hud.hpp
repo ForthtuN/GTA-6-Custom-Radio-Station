@@ -263,9 +263,12 @@ Card playlist_layout(const OverlayState& s,float sw,float sh,Measure measure){
         c.labels.push_back({face,std::move(t),x,cy-size.h*.5f,size.w,size.h,shade});
     };
     c.boxes.push_back({0,0,c.w,c.h,.09f,.085f,.145f,.94f,0});
-    label(heading,"PLAYLIST",pad,head*.43f,c.w*.34f-pad);
-    label(button,s.playlist_loading?"LOADING":s.playlist_focused?"CONTROL ACTIVE":"NOT FOCUSED",c.w*.36f,head*.43f,c.w*.33f,.83f);
-    label(body,std::to_string(selected+1)+" / "+std::to_string(count),c.w*.70f,head*.43f,c.w*.30f-pad,.83f);
+    label(heading,"PLAYLIST",pad,head*.43f,c.w*.25f-pad-gap);
+    label(button,s.playlist_loading?"LOADING":s.playlist_focused?"CONTROL ACTIVE":"NOT FOCUSED",c.w*.25f,head*.43f,c.w*.26f-gap,.83f);
+    label(body,std::to_string(selected+1)+" / "+std::to_string(count),c.w*.51f,head*.43f,c.w*.22f-gap,.83f);
+    const std::string brand="FortuN Enhanced";
+    const float brand_x=std::max(c.w*.73f,c.w-pad-measure(button,brand).w-1.f);
+    label(button,brand,brand_x,head*.43f,c.w-pad-brand_x,.76f);
     c.boxes.push_back({pad,head-gap,c.w-2*pad,std::max(1.f,sh/720.f),1.f,.53f,.71f,s.playlist_focused?1.f:.46f,0});
     const float textx=pad+em*1.35f;
     for(size_t j=0;j<rows;++j){

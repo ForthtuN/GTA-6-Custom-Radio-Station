@@ -29,7 +29,7 @@ static int check_playlist_hud(){
         const hud::Obstacles obstacles(state.corners,w,h);
         REQUIRE(!obstacles.map.intersects(card.x,card.y,card.w,card.h));
         REQUIRE(!obstacles.vehicle.intersects(card.x,card.y,card.w,card.h));
-        REQUIRE(card.labels.size()<=36 && measured<200);
+        REQUIRE(card.labels.size()<=37 && measured<200);
         bool index=false,current=false,selected=false,duration=false,passive=false;
         size_t rows=0;
         for(const auto& l:card.labels){
@@ -43,6 +43,9 @@ static int check_playlist_hud(){
         }
         REQUIRE(index && current && selected && duration && passive && rows>=7 && rows<=9);
         auto has=[](const hud::Card& c,const char* t){return std::any_of(c.labels.begin(),c.labels.end(),[&](const auto& l){return l.text==t;});};
+        REQUIRE(has(card,"FortuN Enhanced"));
+        for(size_t i=0;i<3;++i)REQUIRE(card.labels[i].x+card.labels[i].width<=card.labels[i+1].x);
+        REQUIRE(card.labels[3].x>=card.w*.73f && card.labels[3].text=="FortuN Enhanced");
         auto glyph=[](const hud::Card& c,const char* key,const char* image){return std::any_of(c.glyphs.begin(),c.glyphs.end(),[&](const auto& g){return g.key==key && g.image && std::string_view(g.image)==image;});};
         auto family=[](const hud::Card& c,bool keyboard,const char* prefix){
             return !c.glyphs.empty() && std::all_of(c.glyphs.begin(),c.glyphs.end(),[&](const auto& g){
@@ -54,7 +57,7 @@ static int check_playlist_hud(){
         state.playlist_focused=true;
         auto focused=hud::playlist_layout(state,w,h,measure);
         REQUIRE(focused.x==card.x && focused.y==card.y && focused.w==card.w && focused.h==card.h);
-        REQUIRE(has(focused,"CONTROL ACTIVE") && has(focused,"Play") && !has(focused,"NOT FOCUSED"));
+        REQUIRE(has(focused,"CONTROL ACTIVE") && has(focused,"FortuN Enhanced") && has(focused,"Play") && !has(focused,"NOT FOCUSED"));
         REQUIRE(family(focused,false,"ps-") && glyph(focused,"Cross","ps-a") && glyph(focused,"Circle","ps-b"));
         state.xbox_names=true;
         auto xbox=hud::playlist_layout(state,w,h,measure);
@@ -65,7 +68,7 @@ static int check_playlist_hud(){
         REQUIRE(keys.x==focused.x && keys.y==focused.y && keys.w==focused.w && keys.h==focused.h);
         state.playlist_loading=true;
         auto loading=hud::playlist_layout(state,w,h,measure);
-        REQUIRE(has(loading,"Loading playlist...") && !has(loading,"Play") && family(loading,true,"") && glyph(loading,"Esc","keys-esc"));
+        REQUIRE(has(loading,"Loading playlist...") && has(loading,"FortuN Enhanced") && !has(loading,"Play") && family(loading,true,"") && glyph(loading,"Esc","keys-esc"));
         state.playlist_loading=state.playlist_focused=false;
         auto passive_keys=hud::playlist_layout(state,w,h,measure);
         REQUIRE(family(passive_keys,true,"") && glyph(passive_keys,"F8","kbd-f8") && has(passive_keys,"Control playlist"));
