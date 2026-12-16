@@ -1,5 +1,6 @@
 // Included by offline test executables. Copies of the test executable stand in
 // for yt-dlp and ffmpeg; no actual media tools or network access are required.
+#include <iterator>
 namespace fake_youtube {
 namespace fs = std::filesystem;
 constexpr char id[] = "ActiveVid01";
@@ -95,6 +96,17 @@ inline int dispatch(int argc, wchar_t** argv) {
         return 0;
     }
     if (name != L"yt-dlp.exe") return -1;
+    for (int i = 1; i < argc; ++i) {
+        if (std::wstring(argv[i]) == L"--flat-playlist") {
+            std::ifstream input(L"playlist.json", std::ios::binary);
+            if (!input) return 22;
+            const std::string json((std::istreambuf_iterator<char>(input)), {});
+            DWORD written = 0;
+            return WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), json.data(),
+                             static_cast<DWORD>(json.size()), &written, nullptr) &&
+                   written == json.size() ? 0 : 23;
+        }
+    }
     bool stream = false;
     for (int i = 1; i + 1 < argc; ++i)
         if (std::wstring(argv[i]) == L"-o" && std::wstring(argv[i+1]) == L"-") stream = true;

@@ -85,6 +85,14 @@ using namespace std::chrono_literals;
 
 namespace {
 void silent(const char*, ...) {}
+bool ordered_prefetch_window() {
+    std::vector<fm::YtTrack> tracks(5);
+    for (size_t i = 0; i < tracks.size(); ++i) tracks[i].id = std::to_string(i);
+    const std::vector<size_t> order{4, 2, 0, 3, 1};
+    return fm::ordered_lookahead(tracks, order, 0) == std::vector<std::string>{"2", "0", "3"} &&
+           fm::ordered_lookahead(tracks, order, 2) == std::vector<std::string>{"3", "1"} &&
+           fm::ordered_lookahead(tracks, order, 4).empty();
+}
 void write_silence(const fs::path& path) {
     std::ofstream f(path, std::ios::binary);
     auto u16 = [&](uint16_t n) { f.write(reinterpret_cast<const char*>(&n), 2); };
@@ -792,6 +800,7 @@ int wmain(int argc, wchar_t** argv) {
         std::cout << ' ' << name << (pass ? ": PASS\n" : ": FAIL\n"); failures += !pass;
     };
     run("unrelated playlist ready", refresh(files, true));
+    run("ordered prefetch window bounded and no wrap", ordered_prefetch_window());
     run("unrelated playlist empty", refresh(files, false));
     run("removed current", remove_current(files, added, 0));
     run("removed current and successors, wrap old order", remove_current(files, added, 1));

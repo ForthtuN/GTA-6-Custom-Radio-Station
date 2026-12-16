@@ -779,6 +779,15 @@ private:
     bool paused_ = false;
 };
 
+std::vector<std::string> ordered_lookahead(const std::vector<YtTrack>& tracks,
+                                          const std::vector<size_t>& order, size_t current)
+{
+    std::vector<std::string> ids;
+    for (size_t i = current + 1; i < order.size() && ids.size() < 3; ++i)
+        ids.push_back(tracks[order[i]].id);
+    return ids;
+}
+
 // Evens out how loud songs are (level.hpp). On direct waveOut playback this also owns the final limiter.
 // On game_feed playback only the per-frame gain envelope is exported; the one final limiter runs after
 // volume, music_boost and resampling in game_audio.cpp, avoiding a cascaded pair of gain envelopes.
@@ -829,7 +838,7 @@ struct Leveler {
     void report(LogFn log, const char* title)
     {
         const unsigned long long now = GetTickCount64();
-        if (!log || now - last_report_ms < 1000) return;
+        if (!log || now - last_report_ms < 10000) return;
         last_report_ms = now;
         const LimiterStats s = limiter.take_stats();
         if (s.frames)
@@ -1383,17 +1392,18 @@ void RadioEngine::worker()
                     if (order.empty()) break;
                     cur_pos = order_pos;
                     const auto& t = (*tracks)[order[order_pos]];
-                    const auto next_id = order_pos + 1 < order.size() ? (*tracks)[order[order_pos + 1]].id : std::string();
+                    auto upcoming = ordered_lookahead(*tracks, order, order_pos);
                     ++order_pos;
                     if (plex_track(t.id)) {
-                        yt_prefetch({t.id, next_id}, true);
+                        upcoming.insert(upcoming.begin(), t.id);
+                        yt_prefetch(upcoming, true);
                         src = open_plex(t, [&] { return !quit_ && station_gen_.load() == gen && station_.load() == st; });
                         if (!src && (quit_ || station_gen_.load() != gen || station_.load() != st)) break;   // you moved on
                     } else {
                         src = open_youtube(t);
                         // The current song has claimed its ID. Prioritize the next one, then
                         // cache the current stream after playback has released it.
-                        yt_prefetch({next_id}, true);
+                        yt_prefetch(upcoming, true);
                     }
                     if (!src) { log_("custom-radio: skipped %s (couldn't play it)", t.title.c_str()); continue; }
                     np_len_ = src->length();

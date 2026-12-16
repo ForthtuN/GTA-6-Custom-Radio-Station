@@ -709,6 +709,43 @@ static int check_native_radio(){
             REQUIRE(!car.update(true,true,false,995,995,WheelHud::hidden) && car.fade.edge==940);
             REQUIRE(!car.update(true,true,false,1040,1040,WheelHud::hidden) && !car.visible);
             REQUIRE(!car.update(true,true,false,1060,1060,WheelHud::shown) && !car.visible);
+            // Helicopter log: quick-select stays shown, queries arrive roughly
+            // every 156 ms. The old 120 ms timeout restarted the fade each time.
+            WheelSession heli;
+            REQUIRE(heli.update(true,true,true,2000,2031,WheelHud::shown));
+            const auto edge=heli.fade.edge;
+            for(uint64_t t=2047;t<4000;t+=16){
+                const uint64_t seen=2000+((t-2031)/156)*156;
+                REQUIRE(heli.update(true,true,true,seen,t,WheelHud::shown)==(t-seen<WheelSession::input_ms));
+                REQUIRE(heli.fade.edge==edge && !heli.fade.exiting);
+                if(t>=2200)REQUIRE(heli.visible);
+                if(t>=2231)REQUIRE(heli.fade.sample(t)==1);
+            }
+            // Stale data never grants input, even while the native HUD remains shown.
+            REQUIRE(!heli.update(true,true,true,3872,4200,WheelHud::shown));
+            REQUIRE(heli.visible && heli.fade.edge==edge && !heli.fade.exiting);
+            REQUIRE(!heli.update(true,true,false,3872,4210,WheelHud::shown));
+            REQUIRE(heli.fade.exiting && heli.fade.edge==4210);
+            REQUIRE(!heli.update(true,true,false,3872,4310,WheelHud::hidden) && !heli.visible);
+            // A missing HUD probe retains the bounded query-only fallback.
+            WheelSession fallback;
+            REQUIRE(fallback.update(true,true,true,5000,5000,WheelHud::shown));
+            REQUIRE(fallback.update(true,true,true,5060,5060,WheelHud::shown));
+            REQUIRE(!fallback.update(true,true,true,5060,5140,WheelHud::unknown));
+            REQUIRE(fallback.visible && !fallback.fade.exiting);
+            REQUIRE(!seek_sample(fallback,true,false,true,WheelHud::unknown,5060,5140));
+            REQUIRE(!fallback.update(true,true,true,5060,5180,WheelHud::unknown));
+            REQUIRE(fallback.fade.exiting || !fallback.visible);
+            WheelSession hidden;
+            REQUIRE(hidden.update(true,true,true,6000,6000,WheelHud::shown));
+            REQUIRE(hidden.update(true,true,true,6060,6060,WheelHud::shown));
+            REQUIRE(!hidden.update(true,true,true,6060,6070,WheelHud::hidden));
+            REQUIRE(hidden.fade.exiting || !hidden.visible);
+            WheelSession focus;
+            REQUIRE(focus.update(true,true,true,7000,7000,WheelHud::shown));
+            REQUIRE(focus.update(true,true,true,7156,7156,WheelHud::shown) && focus.visible);
+            REQUIRE(!focus.update(false,true,true,7312,7312,WheelHud::shown));
+            REQUIRE(!focus.first && !focus.visible && !focus.fade.edge);
             WheelSession sp;
             REQUIRE(sp.update(true,false,false,1100,1110,WheelHud::hidden) && sp.fade.edge==1100);
             REQUIRE(sp.update(true,false,false,1100,1120,WheelHud::shown) && sp.speaker_hud);

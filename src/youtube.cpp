@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -430,6 +431,7 @@ YtTrack track_from(const Json& j)
     t.id = j.s("id");
     t.title = j.s("title");
     t.duration = j.n("duration");
+    if (!std::isfinite(t.duration) || t.duration < 0) t.duration = 0;
     std::string a = j.s("artist");
     if (a.empty()) a = j.s("channel");
     if (a.empty()) a = j.s("uploader");
@@ -454,6 +456,16 @@ bool valid_video_id(const std::string& id)
            id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == std::string::npos;
 }
 
+bool valid_track_title(const std::string& title)
+{
+    const auto first = title.find_first_not_of(" \t\r\n\v\f");
+    if (first == std::string::npos) return false;
+    const auto last = title.find_last_not_of(" \t\r\n\v\f");
+    const auto trimmed = title.substr(first, last - first + 1);
+    return trimmed != "[Deleted video]" && trimmed != "[Private video]" &&
+           trimmed != "[Unavailable video]";
+}
+
 std::vector<YtTrack> list(const std::string& url, std::string* name = nullptr)
 {
     std::vector<YtTrack> out;
@@ -464,16 +476,17 @@ std::vector<YtTrack> list(const std::string& url, std::string* name = nullptr)
     JsonParser ps{json.data(), json.data() + json.size()};
     if (json.empty() || !ps.value(root) || root.kind != Json::Obj) return out;
     if (name) *name = root.s("title");
+    auto add = [&](const Json& e) {
+        if (e.kind != Json::Obj || !valid_track_title(e.s("title"))) return;
+        YtTrack t = track_from(e);
+        if (valid_video_id(t.id) && valid_track_title(t.title)) out.push_back(std::move(t));
+    };
     if (const Json* entries = root.get("entries"); entries && entries->kind == Json::Arr) {
         for (const Json& e : entries->arr) {
-            if (e.kind != Json::Obj) continue;
-            YtTrack t = track_from(e);
-            // Skip deleted / private videos in playlists.
-            if (valid_video_id(t.id) && t.title != "[Deleted video]" && t.title != "[Private video]") out.push_back(std::move(t));
+            add(e);
         }
     } else {
-        YtTrack t = track_from(root);
-        if (valid_video_id(t.id)) out.push_back(std::move(t));
+        add(root);
     }
     return out;
 }
@@ -522,7 +535,32 @@ void enqueue_cache(const std::vector<std::string>& ids, bool priority)
             g_queue.push_back(id);
         }
     };
-    if (priority) for (auto it = ids.rbegin(); it != ids.rend(); ++it) add(*it);
+    if (priority) {
+        // Normalize nearest-first before reversing. Duplicates or an oversized
+        // request must not displace a nearer candidate or the reserved song.
+        std::vector<std::string> ordered;
+        const bool reserved_queued = !g_playback.empty() &&
+            std::find(g_queue.begin(), g_queue.end(), g_playback) != g_queue.end();
+        const size_t limit = reserved_queued ? 3 : 4;
+        for (const auto& id : ids) {
+            if (!valid_video_id(id) || id == g_playback || id == g_downloading) continue;
+            std::wstring cached;
+            if (yt_cached(id, cached)) {
+                g_queue.erase(std::remove(g_queue.begin(), g_queue.end(), id), g_queue.end());
+                continue;
+            }
+            if (std::find(ordered.begin(), ordered.end(), id) == ordered.end())
+                ordered.push_back(id);
+            if (ordered.size() == limit) break;
+        }
+        if (reserved_queued)
+            g_queue.erase(std::remove(g_queue.begin(), g_queue.end(), g_playback), g_queue.end());
+        for (auto it = ordered.rbegin(); it != ordered.rend(); ++it) add(*it);
+        if (reserved_queued) {
+            g_queue.push_front(g_playback);
+            if (g_queue.size() > 4) g_queue.pop_back();
+        }
+    }
     else for (const auto& id : ids) add(id);
     // Let foreground lookahead preempt an older background download. Preserve the
     // current song's own cache transfer and an already-running download of the target.

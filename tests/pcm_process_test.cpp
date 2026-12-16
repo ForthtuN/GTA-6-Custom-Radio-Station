@@ -2,6 +2,7 @@
 #include "../src/youtube.hpp"
 #include <windows.h>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
@@ -9,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include "fake_youtube_tools.inc"
 
@@ -299,6 +301,78 @@ bool active_handoff() {
     CHECK(fm::PcmProcessTestAccess::priority(playback) == IDLE_PRIORITY_CLASS);
     return true;
 }
+bool playlist_metadata_and_lookahead() {
+    namespace fs = std::filesystem;
+    wchar_t temp[MAX_PATH]{}, unique[MAX_PATH]{};
+    const DWORD len = GetTempPathW(MAX_PATH, temp);
+    CHECK(len > 0 && len < MAX_PATH);
+    CHECK(GetTempFileNameW(temp, L"crq", 0, unique));
+    CHECK(DeleteFileW(unique));
+    fake_youtube::Fixture fixture;
+    CHECK(fixture.start(unique));
+    const std::string current = fake_youtube::id;
+    fake_youtube::H parent, descendant;
+    CHECK(fixture.active_tree(parent, descendant));
+    CHECK(fm::yt_claim_playback(current));
+    {
+        std::ofstream json(fixture.tools / L"playlist.json");
+        json << R"json({"entries":[null,{"id":"BlankVid001","title":""},{"id":"WhiteVid001","title":" \t "},{"id":"PrivVideo01","title":"[Private video]"},{"id":"DelVideo001","title":"[Deleted video]"},{"id":"UnavVideo01","title":"[Unavailable video]"},{"id":"BadSplit001","title":"Artist - "},{"id":"bad","title":"Invalid ID"},{"id":"FirstVid001","title":"Unknown duration"},{"id":"SecondVid01","title":"Known duration","duration":123},{"id":"ThirdVid001","title":"Negative duration","duration":-10}]})json";
+        CHECK(json.good());
+    }
+    // Callback publication uses release/acquire via the atomic; keep captured
+    // state alive even on an early CHECK failure by owning it in the callback.
+    struct Listed { std::vector<fm::YtTrack> tracks; std::atomic<bool> done{false}; };
+    auto listed = std::make_shared<Listed>();
+    fm::yt_add("https://www.youtube.com/playlist?list=fixture", [listed](auto tracks, auto) {
+        listed->tracks = std::move(tracks);
+        listed->done = true;
+    });
+    CHECK(fake_youtube::until([&] { return listed->done.load(); }));
+    CHECK(listed->tracks.size() == 3);
+    CHECK(listed->tracks[0].id == "FirstVid001" && listed->tracks[0].duration == 0);
+    CHECK(listed->tracks[1].id == "SecondVid01" && listed->tracks[1].duration == 123);
+    CHECK(listed->tracks[2].id == "ThirdVid001" && listed->tracks[2].duration == 0);
+    const std::string a = "FirstVid001", b = "SecondVid01", c = "ThirdVid001",
+        d = "FourthVid01", e = "FifthVid001";
+    fm::yt_prefetch({e});
+    fm::yt_prefetch({a,b,a,c,d,e}, true);
+    CHECK(fm::yt_downloading(a) && fm::yt_downloading(b) &&
+          fm::yt_downloading(c) && fm::yt_downloading(d));
+    CHECK(!fm::yt_downloading(e));
+    CHECK(fm::yt_cache_active(current));
+    CHECK(WaitForSingleObject(parent.h, 0) == WAIT_TIMEOUT);
+    CHECK(WaitForSingleObject(descendant.h, 0) == WAIT_TIMEOUT);
+    CHECK(!fixture.cache_pid(L"FirstVid001"));
+    // Release the current transfer naturally, then inspect actual serial cache
+    // starts in nearest-first order. No new process is allowed before old exit.
+    {
+        std::ofstream expected(fixture.tools / L"expect-retired.txt");
+        expected << current;
+        CHECK(expected.good());
+    }
+    std::ofstream(fixture.tools / fake_youtube::finish_flag(L"ActiveVid01")).put('x');
+    CHECK(fake_youtube::until([&] { return fixture.cache_pid(L"FirstVid001") &&
+        fixture.grandchild_pid(L"FirstVid001"); }));
+    CHECK(!fixture.cache_pid(L"SecondVid01") && !fixture.cache_pid(L"ThirdVid001"));
+    CHECK(WaitForSingleObject(parent.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(descendant.h, 250) == WAIT_OBJECT_0);
+    CHECK(!fs::exists(fixture.tools / L"overlap.flag"));
+    fake_youtube::H a_parent, a_child;
+    CHECK(fixture.active_tree(a, a_parent, a_child));
+    {
+        std::ofstream expected(fixture.tools / L"expect-retired.txt", std::ios::trunc);
+        expected << a;
+        CHECK(expected.good());
+    }
+    std::ofstream(fixture.tools / fake_youtube::finish_flag(L"FirstVid001")).put('x');
+    CHECK(fake_youtube::until([&] { return fixture.cache_pid(L"SecondVid01") &&
+        fixture.grandchild_pid(L"SecondVid01"); }));
+    CHECK(!fixture.cache_pid(L"ThirdVid001"));
+    CHECK(!fs::exists(fixture.tools / L"overlap.flag"));
+    CHECK(WaitForSingleObject(a_parent.h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(a_child.h, 250) == WAIT_OBJECT_0);
+    return true;
+}
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -324,6 +398,7 @@ int wmain(int argc, wchar_t** argv) {
     const bool truncated = scenario(true);
     const bool cache = cache_lookup();
     const bool handoff = active_handoff();
+    const bool lookahead = playlist_metadata_and_lookahead();
     const bool watchdogs = watchdog_case(false, false, true) &&
         watchdog_case(true, false, false) && watchdog_case(false, true, true) &&
         watchdog_case(true, true, false) && watchdog_case(false, false, false, true);
@@ -332,5 +407,6 @@ int wmain(int argc, wchar_t** argv) {
     std::cout << "YouTube cache lookup: " << (cache ? "PASS" : "FAIL") << '\n';
     std::cout << "Active cache process-tree handoff: " << (handoff ? "PASS" : "FAIL") << '\n';
     std::cout << "PCM active-poll watchdogs: " << (watchdogs ? "PASS" : "FAIL") << '\n';
-    return good && truncated && cache && handoff && watchdogs ? 0 : 1;
+    std::cout << "Playlist metadata and ordered lookahead: " << (lookahead ? "PASS" : "FAIL") << '\n';
+    return good && truncated && cache && handoff && watchdogs && lookahead ? 0 : 1;
 }

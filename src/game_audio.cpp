@@ -622,13 +622,18 @@ PeakLimiter g_feed_limiter{kRate, 80.0f, 0.95f};
 std::string g_feed_track = "unknown";                     // under g_producer_mu
 unsigned long long g_feed_stats_ms = 0;                    // under g_producer_mu
 
-void log_feed_limiter_stats()
+void log_feed_limiter_stats(bool boundary = false)
 {
     const LimiterStats s = g_feed_limiter.take_stats();
-    if (!g_log || !s.frames) return;
+    if (!g_log || !s.frames || (boundary && s.max_reduction_db() < 0.1)) return;
     g_log("game-sound: limiter[feed] %s: max reduction %.2f dB, avg %.2f dB, limited %.1f%%, peak %.3f",
           g_feed_track.c_str(), s.max_reduction_db(), s.average_reduction_db(), s.limited_percent(),
           s.max_input_peak);
+}
+
+bool feed_stats_due(unsigned long long now)
+{
+    return now - g_feed_stats_ms >= 10000;
 }
 
 } // namespace
@@ -741,7 +746,7 @@ void game_feed_set_boost_db(float db) { g_feed_boost = std::pow(10.0f, std::clam
 void game_feed_set_track(const char* title)
 {
     std::lock_guard<std::mutex> producer(g_producer_mu);
-    log_feed_limiter_stats();
+    log_feed_limiter_stats(true);
     g_feed_track = title && *title ? title : "unknown";
     g_feed_limiter.reset();
     g_feed_stats_ms = GetTickCount64();
@@ -795,7 +800,7 @@ void game_feed_push(const int16_t* in, size_t frames, unsigned rate, float gain,
 
     const unsigned long long now = GetTickCount64();
     if (!g_feed_stats_ms) g_feed_stats_ms = now;
-    if (now - g_feed_stats_ms >= 1000) {
+    if (feed_stats_due(now)) {
         log_feed_limiter_stats();
         g_feed_stats_ms = now;
     }

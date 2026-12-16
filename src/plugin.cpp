@@ -1276,8 +1276,12 @@ struct WheelSession {
             speaker_hud=first || age<input_ms;
             return false;
         }
-        if(age>=timeout)return close(seen+timeout,now);
-        if(first && seen-last>=timeout && !fade.exiting)*this={};
+        // A confirmed car wheel can remain shown between sparse metadata
+        // queries (notably helicopters). Keep its animation clock, but do
+        // not extend the fresh-query window that authorizes radio input.
+        const bool car_continues=car && first && !fade.exiting && hud==fm::WheelHud::shown;
+        if(age>=timeout && !car_continues)return close(seen+timeout,now);
+        if(first && seen-last>=timeout && !fade.exiting && !car_continues)*this={};
         const bool fresh=age<input_ms;
         if(!first || fade.exiting){
             if(!fresh){

@@ -501,6 +501,24 @@ bool flush_discards_resampler_history() {
 }
 }
 
+bool limiter_telemetry_window() {
+    fm::g_feed_stats_ms = 100;
+    if (fm::feed_stats_due(10099) || !fm::feed_stats_due(10100)) return false;
+    fm::g_feed_limiter.reset();
+    float l = 2.0f, r = 2.0f;
+    fm::g_feed_limiter.process_frame(l, r);
+    for (int i = 0; i < 48000; ++i) {
+        l = r = 0.0f;
+        fm::g_feed_limiter.process_frame(l, r);
+    }
+    const auto stats = fm::g_feed_limiter.take_stats();
+    const bool ok = stats.frames == 48001 && stats.max_input_peak >= 2.0f &&
+                    stats.max_reduction_db() > 0.1 && !fm::g_feed_limiter.take_stats().frames;
+    fm::g_feed_limiter.reset();
+    fm::g_feed_stats_ms = 0;
+    return ok;
+}
+
 int main() {
     int failures = 0;
     auto run = [&](const char* name, bool pass) {
@@ -519,6 +537,7 @@ int main() {
     run("bit-exact ring DSP, wrap, oversized batch and flush", feed_reference());
     run("per-frame Leveler gain stays float until final feed limiter", feed_keeps_leveler_gain_in_float_until_final_limit());
     run("feed limiter resets at a new track boundary", feed_limiter_resets_at_track_boundary());
+    run("limiter telemetry aggregates excursions across reporting window", limiter_telemetry_window());
     run("zero-output producer avoids reader lock", no_output_avoids_reader_lock());
     run("adaptive underrun refill, bounded growth and stable decay", adaptive_refill_recovery());
     run("flush resets stream recovery without losing classification", flush_during_refill());
