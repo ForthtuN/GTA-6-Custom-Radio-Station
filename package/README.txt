@@ -245,7 +245,7 @@ Play songs in order
 
 Repeat a song
   Hold R3 on the radio wheel for 2 seconds while the song plays; hold again to
-  stop. Playback > Repeat times sets how many more times it plays (0 = until you
+  stop. Advanced > Playback > Repeat times sets how many more times it plays (0 = until you
   stop it). Works on every source but live streams.
 
 Play music kept in another folder
