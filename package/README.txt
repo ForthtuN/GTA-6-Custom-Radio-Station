@@ -1,4 +1,4 @@
-GTA6 CUSTOM RADIO
+GTA VI CUSTOM RADIO — FORTUN ENHANCED
 =================
 
 Play your own station in GTA VI. Use local music, YouTube playlists, Plex or
