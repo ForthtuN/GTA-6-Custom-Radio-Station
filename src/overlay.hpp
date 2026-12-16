@@ -151,6 +151,7 @@ struct OverlayState {
     bool playlist_open=false;
     bool playlist_focused=false;
     bool playlist_loading=false;
+    float playlist_hold_progress=0.f;
     bool playlist_keyboard=false; // exactly one prompt family per playlist
 };
 

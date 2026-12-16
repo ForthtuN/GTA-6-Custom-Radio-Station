@@ -439,7 +439,8 @@ void run()
             if(playlist && wnd==pnl)key+="|playlist:"+std::to_string(s.playlist->revision)+","+
                 std::to_string(s.playlist_selected)+","+std::to_string(s.playlist->current)+","+
                 std::to_string(s.playlist_focused)+","+std::to_string(s.playlist_loading)+","+
-                std::to_string(s.playlist_keyboard)+","+std::to_string(s.xbox_names);
+                std::to_string(s.playlist_keyboard)+","+std::to_string(s.xbox_names)+","+
+                std::to_string(int(s.playlist_hold_progress*24));
             if(key==last)return;
             last.clear();
             if(!canvas.resize(int(card.w),int(card.h)))return;

@@ -296,7 +296,7 @@ Card playlist_layout(const OverlayState& s,float sw,float sh,Measure measure){
     const float y=head+rows*row;
     const bool kb=s.playlist_keyboard;
     // Same graphical prompts as the regular HUD, but never combine input families.
-    auto hint=[&](float cy,std::string keys,std::string_view action,float shade=1.f){
+    auto hint=[&](float cy,std::string keys,std::string_view action,float shade=1.f,bool hold=false){
         float x=pad;
         std::vector<Glyph> glyphs;
         std::vector<Label> joins;
@@ -305,8 +305,19 @@ Card playlist_layout(const OverlayState& s,float sw,float sh,Measure measure){
             const auto alt=keys.find(" / ",i);
             const auto j=std::min(plus,alt);
             auto key=keys.substr(i,j-i);
-            auto g=prompt(kb,s.xbox_names,key,measure(button,key),em*1.22f);
-            g.x=x;g.y=cy-g.h*.5f;x+=g.w+gap;
+            auto g=prompt(kb,s.xbox_names,key,measure(button,key),em*(hold?.86f:1.22f));
+            if(hold){
+                g.w=g.h;
+                const float cx=x+em*.66f, radius=em*.55f, dot=em*.11f;
+                const int filled=int(std::clamp(s.playlist_hold_progress,0.f,1.f)*24);
+                for(int i=0;i<24;++i){
+                    const float angle=float(i)*6.2831853f/24.f-1.5707963f;
+                    const bool lit=i<filled;
+                    c.boxes.push_back({cx+std::cos(angle)*radius-dot*.5f,cy+std::sin(angle)*radius-dot*.5f,dot,dot,
+                        lit?1.f:.55f,lit?.53f:.51f,lit?.71f:.61f,lit?1.f:.48f,dot*.5f});
+                }
+                g.x=cx-g.w*.5f;g.y=cy-g.h*.5f;x+=em*1.32f+gap;
+            }else{g.x=x;g.y=cy-g.h*.5f;x+=g.w+gap;}
             glyphs.push_back(std::move(g));
             if(j==std::string::npos)break;
             const std::string op=j==plus?"+":"/";
@@ -331,7 +342,7 @@ Card playlist_layout(const OverlayState& s,float sw,float sh,Measure measure){
         hint(second_line,kb?"Enter":s.xbox_names?"A":"Cross","Play",.94f);
         hint(third_line,back,"Release focus | Release wheel: Close",.78f);
     }else{
-        hint(first_line,kb?"Down":"D-pad Down","Control playlist",.94f);
+        hint(first_line,kb?"Down":"D-pad Down","Tap: Previous | Hold: Control playlist",.94f,true);
         label(button,"Release wheel: Close",pad,third_line,c.w-2*pad,.78f);
     }
     if(source_hint && !s.playlist_focused && !s.playlist_loading){

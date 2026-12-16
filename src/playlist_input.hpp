@@ -1,6 +1,7 @@
 #pragma once
 
 #include "radio_engine.hpp"
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -62,10 +63,17 @@ struct PlaylistFocus {
     bool active=false, focused=false, suppress=false, rearm=false;
     int station=-1;
     unsigned previous=0, drain=0;
+    static constexpr uint64_t hold_ms=700;
+    uint64_t hold_start=0;
+    bool holding=false, tap_previous=false;
+    float hold_progress(uint64_t now) const {
+        return holding && now>=hold_start ? std::min(1.f,float(now-hold_start)/float(hold_ms)) : 0.f;
+    }
 
     // eligible identifies the confirmed Custom wheel, including temporary
     // missing snapshots. ready is the current (not retained) worker view.
-    bool update(bool eligible, int source, const PlaylistSnapshot* ready, unsigned buttons) {
+    bool update(bool eligible, int source, const PlaylistSnapshot* ready, unsigned buttons, uint64_t now) {
+        tap_previous=false;
         const unsigned pressed=buttons & ~previous;
         previous=buttons;
         const bool draining=drain!=0;
@@ -73,7 +81,9 @@ struct PlaylistFocus {
         const bool was_focused=focused;
         suppress=was_focused || draining;
         if(!eligible || (active && station!=source)) {
-            if(was_focused) drain|=buttons&controls;
+            if(was_focused || holding) drain|=buttons&controls;
+            suppress=suppress || holding;
+            holding=false;
             active=focused=false;
             nav.update(nullptr,buttons);
             station=-1;
@@ -86,18 +96,28 @@ struct PlaylistFocus {
             return false;
         }
         if(!focused) {
-            // Reserve Down on the passive panel. It opens focus only on a
-            // new, unambiguous press; it does not also advance selection.
+            // Defer the ordinary previous-track action until release. A
+            // continuous 700 ms hold enters focus without changing tracks.
             suppress=suppress || reserves_down(buttons);
             if(ready && !drain && buttons==down && pressed==down) {
-                focused=true;
-                suppress=true;
-                nav.update(nullptr,buttons);
-                nav.update(ready,buttons);
-            } else {
-                nav.update(nullptr,buttons);
-                nav.update(ready,buttons);
+                holding=true;
+                hold_start=now;
             }
+            if(holding) {
+                suppress=true;
+                if(!ready || draining || (buttons!=down && buttons!=0)) {
+                    holding=false;
+                    drain|=buttons&down;
+                } else if(buttons==0) {
+                    tap_previous=now>=hold_start && now-hold_start<hold_ms;
+                    holding=false;
+                } else if(now>=hold_start && now-hold_start>=hold_ms) {
+                    holding=false;
+                    focused=true;
+                }
+            }
+            nav.update(nullptr,buttons);
+            nav.update(ready,buttons);
             return false;
         }
         if(pressed&cancel) {
@@ -111,7 +131,7 @@ struct PlaylistFocus {
     static bool reserves_down(unsigned buttons) { return (buttons&down) && !(buttons&modifier); }
     // A disconnected controller or an inactive window can report a false
     // release. Re-sample held navigation on recovery before yielding it.
-    void input_lost() { rearm=rearm || capturing(); }
+    void input_lost() { rearm=rearm || capturing() || holding; holding=false; }
     void input_resumed(unsigned buttons) {
         if(rearm) { drain|=buttons&controls; rearm=false; }
     }

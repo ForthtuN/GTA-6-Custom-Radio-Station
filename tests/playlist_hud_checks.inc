@@ -39,7 +39,7 @@ static int check_playlist_hud(){
             selected|=l.text.starts_with("Track 5000");
             rows+=l.text.starts_with("Track ");
             duration|=l.text=="3:05";
-            passive|=l.text=="Control playlist";
+            passive|=l.text=="Tap: Previous | Hold: Control playlist";
         }
         REQUIRE(index && current && selected && duration && passive && rows>=7 && rows<=9);
         auto has=[](const hud::Card& c,const char* t){return std::any_of(c.labels.begin(),c.labels.end(),[&](const auto& l){return l.text==t;});};
@@ -54,6 +54,12 @@ static int check_playlist_hud(){
             });
         };
         REQUIRE(family(card,false,"ps-") && glyph(card,"D-pad Down","ps-down") && glyph(card,"R1","ps-rb"));
+        state.playlist_hold_progress=.5f;
+        auto holding=hud::playlist_layout(state,w,h,measure);
+        REQUIRE(holding.x==card.x && holding.y==card.y && holding.w==card.w && holding.h==card.h);
+        auto dots=[](const hud::Card& c){return std::count_if(c.boxes.begin(),c.boxes.end(),[](const auto& b){return b.radius>0 && b.r==1.f && b.g==.53f && b.b==.71f;});};
+        REQUIRE(dots(card)==0 && dots(holding)==12);
+        state.playlist_hold_progress=0.f;
         state.playlist_focused=true;
         auto focused=hud::playlist_layout(state,w,h,measure);
         REQUIRE(focused.x==card.x && focused.y==card.y && focused.w==card.w && focused.h==card.h);
@@ -71,7 +77,7 @@ static int check_playlist_hud(){
         REQUIRE(has(loading,"Loading playlist...") && has(loading,"FortuN Enhanced") && !has(loading,"Play") && family(loading,true,"") && glyph(loading,"Esc","keys-esc"));
         state.playlist_loading=state.playlist_focused=false;
         auto passive_keys=hud::playlist_layout(state,w,h,measure);
-        REQUIRE(family(passive_keys,true,"") && glyph(passive_keys,"F8","kbd-f8") && has(passive_keys,"Control playlist"));
+        REQUIRE(family(passive_keys,true,"") && glyph(passive_keys,"F8","kbd-f8") && has(passive_keys,"Tap: Previous | Hold: Control playlist"));
         state.xbox_names=state.playlist_keyboard=false;
         state.playlist_selected=SIZE_MAX;
         auto end=hud::playlist_layout(state,w,h,measure);

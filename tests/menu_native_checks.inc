@@ -14,8 +14,15 @@ static int check_playlist_focus(){
     q.revision=1; q.station=2; q.current=1; q.entries.resize(4);
     using PF=fm::PlaylistFocus;
     PF focus;
-    auto frame=[&](unsigned b,bool ready=true) {
-        return focus.update(true,q.station,ready?&q:nullptr,b);
+    uint64_t now=1000;
+    auto frame=[&](unsigned b,bool ready=true,uint64_t elapsed=16) {
+        now+=elapsed;
+        return focus.update(true,q.station,ready?&q:nullptr,b,now);
+    };
+    auto enter=[&](){
+        return !frame(PF::down) && focus.holding && !focus.focused &&
+            !frame(PF::down,true,350) && focus.hold_progress(now)==.5f &&
+            !frame(PF::down,true,350) && focus.focused && !focus.holding && !focus.tap_previous;
     };
     // Passive display is not input focus. No accidental selection on entry.
     REQUIRE(!frame(PF::down) && focus.active && !focus.focused);
@@ -27,7 +34,14 @@ static int check_playlist_focus(){
     REQUIRE(!frame(PF::modifier));
     REQUIRE(!frame(PF::modifier|PF::down) && !focus.focused && !focus.suppress);
     REQUIRE(!frame(0));
-    REQUIRE(!frame(PF::down) && focus.focused && focus.capturing() && focus.nav.selected==1);
+    REQUIRE(!frame(PF::down) && focus.holding && !focus.focused && focus.suppress);
+    REQUIRE(!frame(0,true,120) && focus.tap_previous && !focus.focused && !focus.holding && focus.suppress);
+    REQUIRE(!frame(0) && !focus.tap_previous);
+    REQUIRE(!frame(PF::down) && focus.holding);
+    REQUIRE(!frame(PF::down|PF::modifier,true,100) && !focus.holding && !focus.tap_previous);
+    REQUIRE(!frame(0) && !focus.tap_previous);
+    REQUIRE(!frame(0));
+    REQUIRE(enter() && focus.capturing() && focus.nav.selected==1);
     REQUIRE(!frame(PF::down) && focus.nav.selected==1);
     REQUIRE(!frame(0));
     REQUIRE(!frame(PF::down) && focus.nav.selected==2);
@@ -44,24 +58,35 @@ static int check_playlist_focus(){
     REQUIRE(!frame(PF::cancel) && focus.capturing());
     REQUIRE(!frame(0) && !focus.capturing() && focus.suppress);
     REQUIRE(!frame(0) && !focus.suppress);
-    REQUIRE(!frame(PF::down) && focus.focused);
-    REQUIRE(!focus.update(false,q.station,nullptr,PF::accept) && !focus.focused && focus.capturing());
-    REQUIRE(!focus.update(false,q.station,nullptr,PF::accept) && focus.capturing());
-    REQUIRE(!focus.update(false,q.station,nullptr,0) && !focus.capturing() && focus.suppress);
+    REQUIRE(enter());
+    REQUIRE(!focus.update(false,q.station,nullptr,PF::accept,++now) && !focus.focused && focus.capturing());
+    REQUIRE(!focus.update(false,q.station,nullptr,PF::accept,++now) && focus.capturing());
+    REQUIRE(!focus.update(false,q.station,nullptr,0,++now) && !focus.capturing() && focus.suppress);
     REQUIRE(!frame(PF::down) && !focus.focused);
     REQUIRE(!frame(0));
-    REQUIRE(!frame(PF::down) && focus.focused);
+    REQUIRE(enter());
     q.station=3;
     REQUIRE(!frame(PF::accept) && !focus.focused && focus.capturing());
     REQUIRE(!frame(0));
     REQUIRE(!frame(0));
-    REQUIRE(!frame(PF::down) && focus.focused);
+    REQUIRE(enter());
     focus.input_lost();
-    REQUIRE(!focus.update(false,q.station,nullptr,0) && !focus.focused && focus.rearm);
+    REQUIRE(!focus.update(false,q.station,nullptr,0,++now) && !focus.focused && focus.rearm);
     focus.input_resumed(PF::accept);
     REQUIRE(focus.capturing() && !focus.rearm);
     REQUIRE(!frame(PF::accept) && !focus.focused && focus.capturing());
     REQUIRE(!frame(0) && !focus.capturing());
+    REQUIRE(!frame(0));
+    REQUIRE(!frame(PF::down) && focus.holding);
+    REQUIRE(!focus.update(false,q.station,nullptr,0,now+100) && !focus.holding && !focus.tap_previous);
+    now+=100;
+    REQUIRE(!frame(0));
+    REQUIRE(!frame(PF::down) && focus.holding);
+    focus.input_lost();
+    REQUIRE(!focus.update(false,q.station,nullptr,0,++now) && !focus.tap_previous && focus.rearm);
+    focus.input_resumed(PF::down);
+    REQUIRE(!frame(PF::down) && !focus.holding);
+    REQUIRE(!frame(0) && !focus.tap_previous);
     // Native action mask is narrow, leaves wheel opener and movement untouched.
     using vise::game::joaat32;
     std::vector<uint32_t> passive,active;

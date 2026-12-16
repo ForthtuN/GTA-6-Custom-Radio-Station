@@ -1981,7 +1981,7 @@ void VISE_CALL on_tick(void*, double dt)
     const bool has_pad=g_pad_sony || g_pad_xinput;
     const bool lost_pad=had_pad && !has_pad;
     had_pad=has_pad;
-    if(lost_pad && playlist_focus.capturing())rearm_pad=true;
+    if(lost_pad && (playlist_focus.capturing() || playlist_focus.holding))rearm_pad=true;
     if(!safe_input)playlist_focus.input_lost();
     else {
         playlist_focus.input_resumed(playlist_keys);
@@ -2006,9 +2006,9 @@ void VISE_CALL on_tick(void*, double dt)
         (g_custom_on || (inv.call<uint32_t>(N::AUDIO::_GET_PLAYER_RADIO_STATION_HASH)==fm::kCustomHash &&
                         inv.call<bool>(N::AUDIO::_GET_ENTITY_RADIO_IS_ON,veh))) &&
         bool(g_engine.playlist_snapshot());
-    const bool early_down=input && (previously_passive || opening_down) && !(playlist_keys&PF::modifier);
+    const bool early_down=input && (playlist_focus.holding || ((previously_passive || opening_down) && !(playlist_keys&PF::modifier)));
     if(early_full || early_down)mask_playlist_actions(early_full,disable_playlist_action);
-    const bool shortcuts=input && !previously_captured &&
+    const bool shortcuts=input && !previously_captured && !playlist_focus.holding &&
         !((previously_passive || opening_down) && PF::reserves_down(playlist_keys));
     const bool k_toggle = (g_keys.pressed(g_cfg.key_toggle, focused) || pad_combo(g_cfg.pad_toggle)) && shortcuts;
     const bool k_next = (g_keys.pressed(g_cfg.key_next, focused) || pad_combo(g_cfg.pad_next)) && shortcuts;
@@ -2303,7 +2303,7 @@ void VISE_CALL on_tick(void*, double dt)
     const bool playlist_view=playlist_allowed && bool(playlist);
     const bool was_playlist_focused=playlist_focus.focused;
     const bool choose_playlist=playlist_focus.update(playlist_view,playlist_station,
-        fresh_playlist.get(),playlist_keys);
+        fresh_playlist.get(),playlist_keys,now);
     const bool playlist_owns_frame=playlist_focus.suppress ||
         (playlist_view && PF::reserves_down(playlist_keys));
     if(input && !early_full) {
@@ -2324,7 +2324,7 @@ void VISE_CALL on_tick(void*, double dt)
     {
         const bool wheel=wheel_open && g_custom_live;
         const bool selected_for_skip=custom_selected_prev || speaker_input;
-        const int step=playlist_owns_frame ? 0 : track_step(k_ntrack && selected_for_skip,k_ptrack && selected_for_skip,
+        const int step=playlist_focus.tap_previous ? -1 : playlist_owns_frame ? 0 : track_step(k_ntrack && selected_for_skip,k_ptrack && selected_for_skip,
                                   wheel || speaker_input,menu_seen,now);
         const auto held_key=[&](int key){return focused && key && (GetAsyncKeyState(key)&0x8000);};
         const auto sample=seek_sample(session,in_vehicle,menu_open,g_custom_live,hud,menu_seen,now);
@@ -2562,6 +2562,7 @@ void VISE_CALL on_tick(void*, double dt)
             o.playlist_selected = playlist_focus.nav.selected;
             o.playlist_focused = playlist_focus.focused;
             o.playlist_loading = playlist_loading;
+            o.playlist_hold_progress = playlist_focus.hold_progress(now);
             o.playlist_keyboard = playlist_prompts.keyboard;
         }
         if(session.visible)o.wheel_fade=session.fade;
