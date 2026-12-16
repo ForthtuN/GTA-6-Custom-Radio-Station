@@ -1430,8 +1430,8 @@ static bool wheel_input_open(bool custom_wheel,uint64_t seen,uint64_t now) {
 struct WheelSession {
     // The game asks for the wheel's song lines about every 125 ms, so a 120 ms
     // timeout closed the car HUD on every gap and reopened it on the next query.
-    // Keep the car timeout above that cadence, as the speaker one already is.
-    static constexpr uint64_t input_ms=80, car_timeout_ms=400, speaker_timeout_ms=400;
+    // Use the longer speaker tolerance only with a confirmed visible car HUD.
+    static constexpr uint64_t input_ms=80, car_timeout_ms=120, speaker_timeout_ms=400;
     uint64_t first=0,last=0;
     bool speaker=false,visible=false,speaker_hud=false;
     fm::WheelFade fade;
