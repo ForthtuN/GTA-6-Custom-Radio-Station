@@ -24,6 +24,9 @@ uint32_t world_genre_hash(const char* name);
 // hooks: whether the mod may hook the game (wheel mode on). Hooks the game's three pickers when the
 // mode needs them; safe to call again.
 void world_mix_set_policy(LogFn log, const char* world_genre, int share, bool hooks);
+// world_genre=any: separate chances for cars (a driver's taste, and the "any station" pick) and for
+// places (shops, bars, clubs: a place's genre list). -1 = world_share for that one (issue #55).
+void world_mix_set_shares(int cars, int places);
 void world_mix_uninstall();
 
 } // namespace fm

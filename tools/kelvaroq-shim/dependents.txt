@@ -1,0 +1,17 @@
+
+Dump of file build\kelvaroq-radio-shim.dll
+
+File Type: DLL
+
+  Image has the following dependencies:
+
+    KERNEL32.dll
+
+  Summary
+
+        2000 .data
+        1000 .fptable
+        2000 .pdata
+        C000 .rdata
+        1000 .reloc
+       1C000 .text

@@ -210,6 +210,9 @@ static int check_default_logo(const fs::path& png) {
 }
 #include "menu_blockers_checks.inc"
 int wmain(int argc, wchar_t **argv) {
+    // Unbuffered, so a crash still shows the last check that passed.
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::cout << std::unitbuf;
     if(argc==3 && std::wstring(argv[1])==L"--check-blockers")return check_blockers(argv[2]);
     if(argc==3 && std::wstring(argv[1])==L"--check-logo")return check_default_logo(argv[2]);
     if(argc==3 && std::wstring(argv[1])==L"--check-volume")return check_volume_saves(argv[2]);
@@ -326,6 +329,55 @@ int wmain(int argc, wchar_t **argv) {
     const auto floor=load_config(step_file.wstring());
     REQUIRE(floor.scrub_step==1 && floor.volume_step==1);
     REQUIRE(Config{}.scrub_step==5 && Config{}.volume_step==5);
+    {
+        // controls_preset replaces every binding; custom, empty and unknown values keep the lines.
+        const std::string lines="pad_wheel_next_track=LB\nkey_pause=F7\npad_pause=LB+B\n";
+        const auto xbox=parse_config("controls_preset=xbox\n"+lines);
+        REQUIRE(xbox.pad_wheel_next_track==XINPUT_GAMEPAD_START && xbox.pad_wheel_prev_track==XINPUT_GAMEPAD_BACK &&
+                xbox.pad_wheel_vol_up==XINPUT_GAMEPAD_Y && xbox.pad_wheel_vol_down==XINPUT_GAMEPAD_B &&
+                !xbox.pad_wheel_source && xbox.pad_wheel_pause==XINPUT_GAMEPAD_RIGHT_THUMB &&
+                xbox.pad_wheel_hold_next_source==XINPUT_GAMEPAD_START &&
+                xbox.pad_wheel_hold_prev_source==XINPUT_GAMEPAD_BACK);
+        REQUIRE(xbox.pause_hold_seconds==2.0f && xbox.source_hold_seconds==4.0f);
+        const auto timed=parse_config("controls_preset=dualsense\npause_hold_seconds=1.5\nsource_hold_seconds=60\n");
+        REQUIRE(timed.pause_hold_seconds==1.5f && timed.source_hold_seconds==10.0f &&
+                timed.pad_wheel_pause==XINPUT_GAMEPAD_RIGHT_THUMB);
+        REQUIRE(!Config{}.pad_wheel_pause && !Config{}.pad_wheel_hold_next_source && !Config{}.pad_wheel_hold_prev_source);
+        REQUIRE(!xbox.key_pause && !xbox.pad_pause && !xbox.key_vol_up && !xbox.key_next && !xbox.key_scrub_fwd);
+        // The preset wins wherever its line is, and the last controls_preset line wins.
+        const auto late=parse_config(lines+"controls_preset=custom\nControls_Preset = DualSense ; pad\n");
+        REQUIRE(late.pad_wheel_next_track==xbox.pad_wheel_next_track && late.pad_wheel_prev_track==xbox.pad_wheel_prev_track &&
+                late.pad_wheel_vol_up==xbox.pad_wheel_vol_up && late.pad_wheel_vol_down==xbox.pad_wheel_vol_down &&
+                late.pad_wheel_source==xbox.pad_wheel_source && !late.key_pause && !late.pad_pause);
+        const auto keys=parse_config("controls_preset=keyboard\n"+lines);
+        REQUIRE(keys.key_pause=='P' && keys.key_next_track==VK_OEM_PLUS && keys.key_prev_track==VK_OEM_MINUS &&
+                keys.key_vol_up=='0' && keys.key_vol_down=='9' && keys.key_next==VK_OEM_PERIOD &&
+                keys.key_prev==VK_OEM_COMMA && keys.key_scrub_fwd=='O' && keys.key_scrub_back=='U' &&
+                !keys.key_toggle && !keys.key_shuffle);
+        // Shuffle and Custom on/off keep their own lines under a preset.
+        const auto kept=parse_config("controls_preset=keyboard\nkey_shuffle=M\npad_toggle=LB+Y\nkey_toggle=B\n");
+        REQUIRE(kept.key_shuffle=='M' && kept.key_toggle=='B' &&
+                kept.pad_toggle==(XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_Y) && kept.key_pause=='P');
+        REQUIRE(!keys.pad_wheel_next_track && !keys.pad_wheel_vol_up && !keys.pad_wheel_source && !keys.pad_pause);
+        // auto: the keyboard keys and the controller wheel buttons at once; the controls box picks by device.
+        const auto both=parse_config("controls_preset=auto\n"+lines);
+        REQUIRE(both.pad_wheel_next_track==xbox.pad_wheel_next_track && both.pad_wheel_pause==xbox.pad_wheel_pause &&
+                both.pad_wheel_hold_prev_source==xbox.pad_wheel_hold_prev_source && both.pad_wheel_vol_up==xbox.pad_wheel_vol_up &&
+                both.key_next_track==keys.key_next_track && both.key_pause==keys.key_pause &&
+                both.key_scrub_fwd==keys.key_scrub_fwd && !both.pad_pause && !both.key_toggle);
+        REQUIRE(both.controls_device==3 && keys.controls_device==1 && xbox.controls_device==2 &&
+                timed.controls_device==2 && Config{}.controls_device==0);
+        for(const char* kept:{"controls_preset=custom\n","controls_preset=\n","controls_preset=steamdeck\n",""}){
+            const auto c=parse_config(kept+lines);
+            REQUIRE(c.controls_device==0);
+            REQUIRE(c.pad_wheel_next_track==XINPUT_GAMEPAD_LEFT_SHOULDER && c.key_pause==VK_F7 &&
+                    c.pad_pause==(XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_B));
+        }
+        const auto shipped=parse_config(kDefaultIni);
+        REQUIRE(fm::menu::values(kDefaultIni).at("controls_preset")=="custom" &&
+                shipped.pad_wheel_next_track==Config{}.pad_wheel_next_track && shipped.key_pause==Config{}.key_pause);
+        std::cout<<"PASS controls preset: auto, xbox, dualsense and keyboard replace every binding; custom keeps the lines.\n";
+    }
     // First startup may append defaults, but existing settings (including spaces and a BOM) remain authoritative.
     const auto migration = root / L"upgrade.ini";
     const std::string profile = "\xef\xbb\xbfVolume = 73 ; tuned\r\nPaD_SkIp=L1+SQUARE ; old mapping\r\n    now_playing = 2\r\nkey_add_youtube=INSERT\r\nforeign=yes\r\n";
@@ -481,6 +533,68 @@ int wmain(int argc, wchar_t **argv) {
     REQUIRE(save_option(*fm::menu::field("pad_wheel_next_track"),"UP","").empty());
     REQUIRE(g_cfg.pad_wheel_next_track==0);
     REQUIRE(save_option(*fm::menu::field("pad_wheel_next_track"),"","UP").empty());
+    {
+        // controls_preset: the menu shows the preset's bindings and refuses to rebind them.
+        const auto ini=root/L"radio.ini";
+        const auto before=get(ini);
+        put(ini,fm::menu::edited(fm::menu::edited(before,"pad_wheel_vol_up","LB"),"controls_preset","xbox"));
+        std::map<std::string,std::string> shown;
+        REQUIRE(g_menu.act.load(shown));
+        REQUIRE(shown.at("pad_wheel_next_track")=="START" && shown.at("pad_wheel_prev_track")=="BACK" &&
+                shown.at("pad_wheel_vol_up")=="Y" && shown.at("pad_wheel_source").empty() &&
+                shown.at("key_pause").empty() && shown.at("pad_pause").empty());
+        const auto locked=get(ini);
+        const auto refused=save_option(*fm::menu::field("pad_wheel_vol_up"),"Y","LB");
+        REQUIRE(refused.find("xbox preset")!=std::string::npos && get(ini)==locked);
+        REQUIRE(!save_option(*fm::menu::field("key_pause"),"","F7").empty() && get(ini)==locked);
+        // Choosing a preset in the menu saves it for the next start; the running controls stay.
+        const auto& preset=*fm::menu::field("controls_preset");
+        const auto device=g_cfg.controls_device;
+        const auto next_track=g_cfg.pad_wheel_next_track;
+        REQUIRE(save_option(preset,"xbox","auto").empty() && fm::menu::values(get(ini)).at("controls_preset")=="auto");
+        REQUIRE(g_cfg.controls_device==device && g_cfg.pad_wheel_next_track==next_track);
+        REQUIRE(parse_config(get(ini)).controls_device==3);
+        // Back to Custom and a rebind in one save (Restore all): the new preset decides.
+        REQUIRE(save_options({{&preset,"auto","custom"},{fm::menu::field("pad_wheel_vol_up"),"LB","Y"}}).empty());
+        REQUIRE(g_cfg.pad_wheel_vol_up==XINPUT_GAMEPAD_Y && parse_config(get(ini)).controls_device==0);
+        // Hold times save from the menu and apply at once.
+        REQUIRE(save_option(*fm::menu::field("source_hold_seconds"),"4","2.5").empty() && g_cfg.source_hold_seconds==2.5f);
+        REQUIRE(save_option(*fm::menu::field("source_hold_seconds"),"2.5","4").empty() && g_cfg.source_hold_seconds==4.0f);
+        put(ini,before);
+        REQUIRE(g_menu.act.load(shown) && shown.at("pad_wheel_next_track")=="UP" &&
+                shown.find("pad_wheel_vol_up")==shown.end());
+        std::cout<<"PASS controls preset: menu shows the preset, saves it for the next start and refuses to rebind; custom restores the lines.\n";
+    }
+    {
+        // YouTube preload: saves live, never more than the cache, and a smaller cache lowers it.
+        const auto ini=root/L"radio.ini";
+        const auto before=get(ini);
+        const auto kept=g_cfg;
+        put(ini,fm::menu::edited(fm::menu::edited(before,"youtube_cache_mb","2048"),"youtube_preload_mb","500"));
+        g_cfg.yt_cache_mb=2048;
+        const auto& mode=*fm::menu::field("youtube_preload");
+        const auto& size=*fm::menu::field("youtube_preload_mb");
+        const auto& cache=*fm::menu::field("youtube_cache_mb");
+        auto saved=[&](const char* key){return fm::menu::values(get(ini)).at(key);};
+        const auto refused=save_option(size,"500","3000");
+        REQUIRE(refused.find("cache size (2048 MiB)")!=std::string::npos && saved("youtube_preload_mb")=="500");
+        REQUIRE(save_option(mode,"off","size").empty() && g_cfg.yt_preload==2);
+        REQUIRE(save_option(size,"500","1500").empty() && g_cfg.yt_preload_mb==1500);
+        REQUIRE(save_option(cache,"2048","1024").empty() && g_cfg.yt_cache_mb==1024);
+        REQUIRE(saved("youtube_preload_mb")=="1024" && g_cfg.yt_preload_mb==1024);
+        REQUIRE(save_option(cache,"1024","0").empty() && saved("youtube_preload_mb")=="1024");
+        REQUIRE(!save_options({{&cache,"0","512"},{&size,"1024","600"}}).empty() && saved("youtube_cache_mb")=="0");
+        REQUIRE(save_options({{&cache,"0","512"},{&size,"1024","512"}}).empty() && g_cfg.yt_preload_mb==512);
+        REQUIRE(save_option(mode,"size","songs").empty() && g_cfg.yt_preload==1);
+        REQUIRE(parse_config("youtube_preload=SIZE\nyoutube_preload_songs=5000\nyoutube_preload_mb=1\n").yt_preload==2);
+        REQUIRE(parse_config("youtube_preload_songs=5000\nyoutube_preload_mb=1\n").yt_preload_songs==1000);
+        REQUIRE(parse_config("youtube_preload_mb=1\n").yt_preload_mb==50 && Config{}.yt_preload==0);
+        put(ini,before);
+        g_cfg=kept;
+        fm::yt_set_cache_limit(g_cfg.yt_cache_mb);
+        fm::yt_set_preload(g_cfg.yt_preload,g_cfg.yt_preload_songs,g_cfg.yt_preload_mb);
+        std::cout<<"PASS YouTube preload: saves live, stays within the cache and follows a smaller cache.\n";
+    }
     // Settings save updates the live value but not other pending or unrelated keys.
     REQUIRE(save_option(*fm::menu::field("volume"), "35", "64").empty());
     REQUIRE(g_engine.volume() == 64);

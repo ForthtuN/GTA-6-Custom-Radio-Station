@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "spotify_capture.hpp"
+#include "apple_music.hpp"
 #include "spotify.hpp"
 
 #include "game_audio.hpp"
@@ -29,10 +30,28 @@ using Microsoft::WRL::ComPtr;
 
 LogFn g_log = nullptr;
 constexpr double kTargetRms = 0.16;   // a normal music level (about -16 dB)
-std::atomic<bool> g_run{false}, g_on{false}, g_ok{false}, g_failed{false};
+std::atomic<bool> g_run{false}, g_on{false};
+std::atomic<int> g_target{1};
+std::atomic<bool> g_ok[4]{{false}, {false}, {false}, {false}};
+std::atomic<bool> g_failed[4]{{false}, {false}, {false}, {false}};
 std::atomic<float> g_gain{1.0f};
-std::atomic<float> g_boost{1.0f};   // your extra loudness on top of the automatic level (1 = none)
+std::atomic<float> g_boost{1.0f};         // Spotify extra loudness on top of automatic level (1 = none)
+std::atomic<float> g_apple_boost{1.0f};   // Apple Music extra loudness on top of automatic level (1 = none)
 std::thread g_thread;
+
+// 1 = Spotify, 2 = Apple Music, 3 = TIDAL.
+int clamp_target(int t) { return t == 2 || t == 3 ? t : 1; }
+const char* target_tag(int t) { return t == 2 ? "apple" : t == 3 ? "tidal" : "spotify"; }
+const char* target_name(int t) { return t == 2 ? "Apple Music" : t == 3 ? "TIDAL" : "Spotify"; }
+
+bool is_target_exe(int target, const wchar_t* exe)
+{
+    if (!exe) return false;
+    if (target == 2) return apple_is_capture_exe(exe);
+    // TIDAL.exe is the app; its sound plays in the child TIDALPlayer.exe (inside the same tree).
+    if (target == 3) return !_wcsicmp(exe, L"TIDAL.exe") || !_wcsicmp(exe, L"TIDALPlayer.exe");
+    return !_wcsicmp(exe, L"Spotify.exe");
+}
 
 struct Activation
     : Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, Microsoft::WRL::FtmBase,
@@ -53,33 +72,16 @@ struct Activation
     }
 };
 
-// The main Spotify.exe (its child processes are captured with it).
-DWORD spotify_root()
-{
-    struct P { DWORD pid, parent; };
-    std::vector<P> sp;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return 0;
-    PROCESSENTRY32W pe{sizeof pe};
-    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
-        if (!_wcsicmp(pe.szExeFile, L"Spotify.exe")) sp.push_back({pe.th32ProcessID, pe.th32ParentProcessID});
-    CloseHandle(snap);
-    for (const P& p : sp) {
-        bool child = false;
-        for (const P& q : sp) child |= q.pid == p.parent;
-        if (!child) return p.pid;
-    }
-    return 0;
-}
-
 // Capture is read-only. The player controller is the single owner of mixer changes.
-// Every device counts: Windows can send Spotify to a device of its own, not the default one.
-// Spotify's volume in the mixer (0 when muted, -1 = no Spotify sound session). With several sessions
-// (a stream opened later, another output device), the loudest one that is playing counts; with none
-// playing, the loudest one.
-float spotify_mixer_volume()
+// Every device counts: Windows can send the app to a device of its own, not the default one.
+// The target app's volume in the mixer (0 when muted, -1 = no sound session), plus the PID that
+// owns the loudest active (or loudest) matching session. With several sessions (a stream opened
+// later, another output device, or Store Apple Music playing through AMPLibraryAgent.exe instead of
+// AppleMusic.exe), the loudest one that is playing counts; with none playing, the loudest one.
+float media_mixer_volume(int target, DWORD* out_pid = nullptr)
 {
     float best = -1.f, best_active = -1.f;
+    DWORD best_pid = 0, best_active_pid = 0;
     ComPtr<IMMDeviceEnumerator> en;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en)))) return best;
     ComPtr<IMMDeviceCollection> devs;
@@ -108,19 +110,59 @@ float spotify_mixer_volume()
                 CloseHandle(h);
             }
             const wchar_t* name = wcsrchr(path, L'\\');
-            if (!name || _wcsicmp(name + 1, L"Spotify.exe")) continue;
+            if (!name || !is_target_exe(target, name + 1)) continue;
             ComPtr<ISimpleAudioVolume> vol;
             if (FAILED(c.As(&vol))) continue;
             float v = 0.f;
             BOOL mute = FALSE;
             vol->GetMasterVolume(&v);
             vol->GetMute(&mute);
-            best = std::max(best, mute ? 0.f : v);
+            const float eff = mute ? 0.f : v;
+            if (eff >= best) { best = eff; best_pid = pid; }
             AudioSessionState state = AudioSessionStateInactive;
-            if (SUCCEEDED(c->GetState(&state)) && state == AudioSessionStateActive) best_active = std::max(best_active, mute ? 0.f : v);
+            if (SUCCEEDED(c->GetState(&state)) && state == AudioSessionStateActive && eff >= best_active) {
+                best_active = eff;
+                best_active_pid = pid;
+            }
         }
     }
+    if (out_pid) *out_pid = best_active >= 0.f ? best_active_pid : best_pid;
     return best_active >= 0.f ? best_active : best;
+}
+
+// The root process of the target desktop app (its child processes are captured with it).
+// For Apple Music (Microsoft Store), audio is produced by AMPLibraryAgent.exe in a separate
+// process tree from AppleMusic.exe, so prefer any process that actually owns an audio session,
+// then AMPLibraryAgent.exe, then AppleMusic.exe / iTunes.exe.
+DWORD media_root(int target)
+{
+    if (target == 2) {
+        DWORD session_pid = 0;
+        if (media_mixer_volume(target, &session_pid) >= 0.f && session_pid) return session_pid;
+    }
+    struct P { DWORD pid, parent; int rank; };
+    std::vector<P> sp;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W pe{sizeof pe};
+    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+        if (is_target_exe(target, pe.szExeFile)) {
+            const int rank = target == 2 ? apple_capture_exe_rank(pe.szExeFile) : 0;
+            sp.push_back({pe.th32ProcessID, pe.th32ParentProcessID, rank});
+        }
+    }
+    CloseHandle(snap);
+    DWORD best = 0;
+    int best_rank = -1;
+    for (const P& p : sp) {
+        bool child = false;
+        for (const P& q : sp) child |= q.pid == p.parent;
+        if (!child && p.rank > best_rank) {
+            best = p.pid;
+            best_rank = p.rank;
+        }
+    }
+    return best;
 }
 
 ComPtr<IAudioClient> open_capture(DWORD pid, HRESULT* why)
@@ -174,12 +216,13 @@ void run()
     ComPtr<IAudioClient> client;
     ComPtr<IAudioCaptureClient> cap;
     DWORD pid = 0;
+    int cur_target = 0;
     ULONGLONG retry_at = 0, vol_at = 0;
     float vol = -1.f;
-    bool told_fail = false, told_ok = false, told_lost = false, told_loud = false;
+    bool told_fail[4]{}, told_ok[4]{}, told_lost = false, told_loud = false;
     ULONGLONG lost_since = 0, loud_since = 0;
     std::vector<int16_t> pcm;
-    double lvl_ms = -1.0;   // Spotify's recent loudness (mean square), -1 = not measured yet
+    double lvl_ms = -1.0;   // recent loudness (mean square), -1 = not measured yet
     double agc = 4.0;       // gain towards a normal music level (starts at +12 dB)
     auto close = [&] {
         if (client) client->Stop();
@@ -191,7 +234,7 @@ void run()
     ULONGLONG window_at = 0;
     bool closing = false;
     while (g_run.load()) {
-        // The game is closing (its window is gone): give Spotify its volume back now. The game doesn't
+        // The game is closing (its window is gone): give the app its volume back now. The game doesn't
         // always run the plugin's shutdown on the way out.
         if (GetTickCount64() >= window_at) {
             window_at = GetTickCount64() + 250;
@@ -208,39 +251,64 @@ void run()
             Sleep(50);
             continue;
         }
+        const int target = clamp_target(g_target.load());
+        if (target != cur_target) {
+            close();
+            cur_target = target;
+            retry_at = 0;
+            vol_at = 0;
+            vol = -1.f;
+            lost_since = 0;
+            loud_since = 0;
+            told_lost = false;
+            told_loud = false;
+            lvl_ms = -1.0;
+            agc = 4.0;
+        }
         const ULONGLONG now = GetTickCount64();
         if (!client) {
             if (now < retry_at) { Sleep(50); continue; }
             retry_at = now + 2000;
-            pid = spotify_root();
+            pid = media_root(target);
             if (!pid) { Sleep(50); continue; }
             HRESULT why = S_OK;
             client = open_capture(pid, &why);
             if (client && SUCCEEDED(client->GetService(IID_PPV_ARGS(&cap))) && SUCCEEDED(client->Start())) {
-                g_ok = true;
-                g_failed = false;
-                if (!told_ok && g_log) { g_log("spotify: Spotify's sound goes through the game (recorded from the app)"); told_ok = true; }
+                g_ok[target] = true;
+                g_failed[target] = false;
+                if (!told_ok[target] && g_log) {
+                    g_log("%s: %s's sound goes through the game (recorded from the app)", target_tag(target), target_name(target));
+                    told_ok[target] = true;
+                }
             } else {
-                if (!g_ok.load()) g_failed = true;
-                if (!told_fail && g_log) {
-                    g_log("spotify: can't record Spotify's sound (%08lx); it plays directly instead", (unsigned long)why);
-                    told_fail = true;
+                if (!g_ok[target].load()) g_failed[target] = true;
+                if (!told_fail[target] && g_log) {
+                    g_log("%s: can't record %s's sound (%08lx); it plays directly instead", target_tag(target), target_name(target), (unsigned long)why);
+                    told_fail[target] = true;
                 }
                 close();
                 continue;
             }
         }
-        // Spotify's actual mixer volume: the recording is turned back up by it. Only while it really is
+        // The app's actual mixer volume: the recording is turned back up by it. Only while it really is
         // turned down (never a loud burst while the volume changes).
         if (now >= vol_at) {
             vol_at = now + 200;
-            vol = spotify_mixer_volume();
-            // Recording, but no Spotify sound anywhere for a while: say so once (it plays nowhere the mod can see).
+            DWORD session_pid = 0;
+            vol = media_mixer_volume(target, &session_pid);
+            // For Apple Music, audio comes from a separate process (AMPLibraryAgent.exe). If we attached
+            // to AppleMusic.exe before AMPLibraryAgent.exe opened a session, switch loopback to it now.
+            if (target == 2 && session_pid && session_pid != pid) {
+                close();
+                retry_at = 0;
+                continue;
+            }
+            // Recording, but no sound anywhere for a while: say so once (it plays nowhere the mod can see).
             if (vol >= 0.f) { lost_since = 0; told_lost = false; }
             else if (!lost_since) lost_since = now;
             else if (!told_lost && now - lost_since > 8000 && g_log) {
-                g_log("spotify: Spotify has no sound on any output device the mod can see (is it playing? a "
-                      "device of its own in Windows' volume mixer?)");
+                g_log("%s: %s has no sound on any output device the mod can see (is it playing? a "
+                      "device of its own in Windows' volume mixer?)", target_tag(target), target_name(target));
                 told_lost = true;
             }
             // Playing, but not turned down: it's heard directly (and the game gets silence). The media
@@ -248,13 +316,16 @@ void run()
             if (vol > 0.02f) {
                 if (!loud_since) loud_since = now;
                 else if (!told_loud && now - loud_since > 3000 && g_log) {
-                    g_log("spotify: Spotify plays at its own volume (%.0f%%), so it's heard directly; the mod "
-                          "couldn't turn it down", vol * 100.0f);
+                    g_log("%s: %s plays at its own volume (%.0f%%), so it's heard directly; the mod "
+                          "couldn't turn it down", target_tag(target), target_name(target), vol * 100.0f);
                     told_loud = true;
                 }
             } else {
                 loud_since = 0;
-                if (told_loud && vol > 0.f && g_log) { g_log("spotify: Spotify is turned down again; its sound goes through the game"); told_loud = false; }
+                if (told_loud && vol > 0.f && g_log) {
+                    g_log("%s: %s is turned down again; its sound goes through the game", target_tag(target), target_name(target));
+                    told_loud = false;
+                }
             }
         }
         Sleep(10);
@@ -280,7 +351,8 @@ void run()
                     const double want = std::clamp(kTargetRms / std::sqrt(lvl_ms), 0.5, 16.0);
                     agc += (want - agc) * std::min(1.0, frames / (48000.0 * 1.5));
                 }
-                const float k = (float)agc * g_boost.load() / vol;
+                const float boost = target == 2 ? g_apple_boost.load() : g_boost.load();
+                const float k = (float)agc * boost / vol;
                 for (size_t i = 0; i < pcm.size(); ++i) {
                     // Soft limiter: unchanged up to 0.8, then eased towards full scale (no harsh clipping).
                     float x = f[i] * k;
@@ -323,14 +395,16 @@ void spotcap_stop()
     if (g_thread.joinable()) g_thread.join();
 }
 
-void spotcap_set(bool on, float gain)
+void spotcap_set(bool on, float gain, int target)
 {
+    if (on) g_target = clamp_target(target);
     g_on = on;
     g_gain = gain;
 }
 
-bool spotcap_ok() { return g_ok.load(); }
+bool spotcap_ok(int target) { return g_ok[clamp_target(target)].load(); }
 void spotcap_set_boost_db(float db) { g_boost = std::pow(10.0f, std::clamp(db, -12.0f, 18.0f) / 20.0f); }
-bool spotcap_failed() { return g_failed.load(); }
+void spotcap_set_apple_boost_db(float db) { g_apple_boost = std::pow(10.0f, std::clamp(db, -12.0f, 18.0f) / 20.0f); }
+bool spotcap_failed(int target) { return g_failed[clamp_target(target)].load(); }
 
 } // namespace fm

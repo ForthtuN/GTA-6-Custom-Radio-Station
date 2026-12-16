@@ -76,6 +76,13 @@ struct PcmReadResult {
     size_t frames;
     PcmReadStatus status;
 };
+// Preload (mode 0 off, 1 = a number of songs, 2 = a size in MiB; never more than the cache holds).
+// Changing it runs the preload again for the source playing now.
+void yt_set_preload(int mode, int songs, int mb);
+// The playing source and its songs from the one playing now, in play order. Starts a preload of
+// them the first time a source plays (and follows the play order until it is done); the usual
+// look-ahead of yt_prefetch has priority over it.
+void yt_preload(const std::string& source, const std::vector<std::string>& upcoming);
 
 // ffmpeg decoding a cached file, or a YouTube page (yt-dlp downloads it into ffmpeg), to 48 kHz
 // stereo s16 PCM on a pipe. YouTube refuses ffmpeg fetching the audio URL by itself (403).

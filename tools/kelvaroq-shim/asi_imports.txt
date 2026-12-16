@@ -1,0 +1,737 @@
+
+Dump of file C:\Users\Sebastian\AppData\Local\Kelvaroq\mods\gta6-custom-radio.asi
+
+File Type: DLL
+
+  Section contains the following imports:
+
+    kernel32.dll
+             180161AA8 Import Address Table
+             1801C7D48 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           0 GlobalUnlock
+                           0 GlobalSize
+                           0 GetLastError
+                           0 LocalFree
+                           0 FreeLibrary
+                           0 VirtualQuery
+                           0 GlobalLock
+                           0 UnmapViewOfFile
+                           0 VirtualProtect
+                           0 VirtualAlloc
+                           0 VirtualFree
+                           0 SetHandleInformation
+                           0 OpenFileMappingW
+                           0 GetProcessHeap
+                           0 MapViewOfFile
+                           0 HeapFree
+                           0 CloseHandle
+                           0 HeapAlloc
+                           0 HeapSize
+                           0 HeapReAlloc
+                           0 SetLastError
+
+    oleaut32.dll
+             180161BB8 Import Address Table
+             1801C7E58 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           0 SysFreeString
+                           0 SysStringLen
+                           0 SysAllocString
+
+    ntdll.dll
+             180161B58 Import Address Table
+             1801C7DF8 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           0 RtlNtStatusToDosError
+                         2A7 NtWriteFile
+
+    WINMM.dll
+             180161390 Import Address Table
+             1801C7630 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          9E waveOutClose
+                          AA waveOutOpen
+                          B2 waveOutUnprepareHeader
+                          AC waveOutPrepareHeader
+                          AB waveOutPause
+                          AD waveOutReset
+                          AE waveOutRestart
+                          B3 waveOutWrite
+
+    WINHTTP.dll
+             180161330 Import Address Table
+             1801C75D0 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          31 WinHttpOpen
+                          42 WinHttpReceiveResponse
+                           8 WinHttpCloseHandle
+                           9 WinHttpConnect
+                          4B WinHttpSetOption
+                          3B WinHttpQueryHeaders
+                          3E WinHttpReadData
+                          18 WinHttpCrackUrl
+                          48 WinHttpSendRequest
+                          32 WinHttpOpenRequest
+                          4F WinHttpSetTimeouts
+
+    ole32.dll
+             180161B70 Import Address Table
+             1801C7E10 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          2B CoCreateInstance
+                          29 CoCreateFreeThreadedMarshaler
+                          8C CoTaskMemFree
+                         1D2 PropVariantClear
+                         20F StringFromGUID2
+                          61 CoInitializeEx
+                          2A CoCreateGuid
+                          91 CoUninitialize
+
+    GDI32.dll
+             180161028 Import Address Table
+             1801C72C8 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                         3BE TextOutW
+                         3AB SetTextColor
+                         22A GdiFlush
+                          37 CreateDIBSection
+                         1FD GdiAlphaBlend
+                         384 SetBkMode
+                         37C SelectObject
+                         33E RemoveFontResourceExW
+                           5 AddFontResourceExW
+                         2E7 GetTextExtentPoint32W
+                         195 DeleteObject
+                         192 DeleteDC
+                          44 CreateFontW
+                          31 CreateCompatibleDC
+                         2D6 GetStockObject
+
+    USER32.dll
+             180161198 Import Address Table
+             1801C7438 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                         39D SetWindowTextW
+                         230 InvalidateRect
+                          F4 EnableWindow
+                         34E SetFocus
+                         394 SetWindowLongPtrW
+                         1E9 GetWindow
+                         14B GetDC
+                         1FE GetWindowRect
+                         23F IsDialogMessageW
+                         125 GetAncestor
+                          4E ClientToScreen
+                         277 LockSetForegroundWindow
+                         311 ReleaseDC
+                         356 SetLayeredWindowAttributes
+                         350 SetForegroundWindow
+                         205 GetWindowTextW
+                         3E9 UpdateLayeredWindow
+                         138 GetClassNameW
+                         1F6 GetWindowLongPtrW
+                         111 EnumWindows
+                         1D2 GetSysColorBrush
+                         17B GetLayeredWindowAttributes
+                         2AA OpenClipboard
+                          50 CloseClipboard
+                         13D GetClipboardData
+                         172 GetKeyState
+                         128 GetAsyncKeyState
+                         3C9 ToUnicode
+                         28B MapVirtualKeyW
+                         162 GetForegroundWindow
+                         13A GetClientRect
+                         206 GetWindowThreadProcessId
+                         3D2 TranslateMessage
+                          C1 DispatchMessageW
+                         2B8 PeekMessageW
+                         32D SendMessageW
+                         2BC PostMessageW
+                          AB DefWindowProcW
+                         2EF RegisterClassW
+                         3DD UnregisterClassW
+                          7A CreateWindowExW
+                         255 IsWindow
+                          B9 DestroyWindow
+                         3B1 ShowWindow
+                         398 SetWindowPos
+                         25C IsWindowVisible
+                         243 IsIconic
+                         156 GetDlgItem
+                         155 GetDlgCtrlID
+                         267 LoadCursorW
+
+    api-ms-win-core-sysinfo-l1-1-0.dll
+             1801619C0 Import Address Table
+             1801C7C60 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          18 GetSystemTimeAsFileTime
+                          1D GetTickCount64
+                           6 GetLocalTime
+                          13 GetSystemInfo
+                          11 GetSystemDirectoryW
+
+    api-ms-win-core-file-l1-1-0.dll
+             180161468 Import Address Table
+             1801C7708 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          51 ReadFile
+                          65 WriteFile
+                          20 FindNextFileW
+                          24 FlushFileBuffers
+                           F DeleteFileW
+                          2F GetFileAttributesA
+                          1D FindNextChangeNotification
+                          5D SetFileInformationByHandle
+                          18 FindFirstFileExW
+                          60 SetFilePointerEx
+                          32 GetFileAttributesW
+                           2 CompareFileTime
+                           6 CreateDirectoryW
+                          31 GetFileAttributesExW
+                          33 GetFileInformationByHandle
+                          12 FindClose
+                          13 FindCloseChangeNotification
+                          37 GetFileType
+                          15 FindFirstChangeNotificationW
+                           A CreateFileW
+                          57 RemoveDirectoryW
+                          35 GetFileSizeEx
+                          1A FindFirstFileW
+                          58 SetEndOfFile
+                          3B GetFullPathNameW
+
+    api-ms-win-core-processthreads-l1-1-0.dll
+             180161740 Import Address Table
+             1801C79E0 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          57 TlsAlloc
+                           C GetCurrentProcess
+                           8 ExitProcess
+                          54 SwitchToThread
+                          11 GetCurrentThreadId
+                           9 ExitThread
+                           D GetCurrentProcessId
+                          35 OpenThread
+                          53 SuspendThread
+                          58 TlsFree
+                          5B TlsSetValue
+                          55 TerminateProcess
+                          3C ResumeThread
+                           3 CreateProcessW
+                          30 InitializeProcThreadAttributeList
+                           7 DeleteProcThreadAttributeList
+                          5C UpdateProcThreadAttribute
+                          59 TlsGetValue
+                          22 GetStartupInfoW
+                           6 CreateThread
+                          10 GetCurrentThread
+                          4D SetThreadPriority
+                          14 GetExitCodeThread
+                          13 GetExitCodeProcess
+
+    api-ms-win-core-file-l2-1-0.dll
+             180161548 Import Address Table
+             1801C77E8 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           7 GetFileInformationByHandleEx
+                           F ReplaceFileW
+                           9 MoveFileExW
+
+    api-ms-win-core-processenvironment-l1-1-0.dll
+             1801616F0 Import Address Table
+             1801C7990 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           4 GetCommandLineA
+                           3 FreeEnvironmentStringsW
+                          15 SetEnvironmentVariableW
+                           C GetStdHandle
+                           B GetEnvironmentVariableW
+                          16 SetStdHandle
+                           9 GetEnvironmentStringsW
+                           5 GetCommandLineW
+                           7 GetCurrentDirectoryW
+
+    api-ms-win-core-synch-l1-1-0.dll
+             1801618F0 Import Address Table
+             1801C7B90 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          31 TryAcquireSRWLockExclusive
+                           7 CreateMutexA
+                          23 ReleaseMutex
+                          37 WaitForSingleObjectEx
+                          11 EnterCriticalSection
+                           6 CreateEventW
+                           F DeleteCriticalSection
+                          29 SetEvent
+                          27 ResetEvent
+                          36 WaitForSingleObject
+                           0 AcquireSRWLockExclusive
+                          19 InitializeCriticalSectionAndSpinCount
+                          1D LeaveCriticalSection
+                          1A InitializeCriticalSectionEx
+                          24 ReleaseSRWLockExclusive
+
+    api-ms-win-core-synch-l1-2-1.dll
+             1801619B0 Import Address Table
+             1801C7C50 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          65 WaitForMultipleObjects
+
+    api-ms-win-core-libraryloader-l1-2-0.dll
+             1801615E8 Import Address Table
+             1801C7888 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          16 GetProcAddress
+                          11 GetModuleFileNameW
+                          21 SizeofResource
+                          1E LockResource
+                          19 LoadLibraryExW
+                          15 GetModuleHandleW
+                          14 GetModuleHandleExW
+                           E FreeLibraryAndExitThread
+                          1B LoadResource
+
+    api-ms-win-core-libraryloader-l1-2-1.dll
+             180161638 Import Address Table
+             1801C78D8 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          3F LoadLibraryA
+                          40 LoadLibraryW
+                          1D FindResourceW
+
+    api-ms-win-core-kernel32-legacy-l1-1-0.dll
+             1801615D8 Import Address Table
+             1801C7878 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          46 MoveFileW
+
+    api-ms-win-core-string-l1-1-0.dll
+             1801618B0 Import Address Table
+             1801C7B50 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           5 GetStringTypeW
+                           2 CompareStringW
+                           1 CompareStringOrdinal
+                           7 WideCharToMultiByte
+                           6 MultiByteToWideChar
+
+    api-ms-win-core-rtlsupport-l1-1-0.dll
+             180161878 Import Address Table
+             1801C7B18 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          10 RtlUnwindEx
+                          11 RtlVirtualUnwind
+                           F RtlUnwind
+                           B RtlLookupFunctionEntry
+                           2 RtlCaptureContext
+                           C RtlPcToFileHeader
+
+    api-ms-win-core-synch-l1-2-0.dll
+             180161970 Import Address Table
+             1801C7C10 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          2F SleepConditionVariableSRW
+                          3C WakeConditionVariable
+                          39 WakeAllConditionVariable
+                          3B WakeByAddressSingle
+                          3A WakeByAddressAll
+                          38 WaitOnAddress
+                          2D Sleep
+
+    api-ms-win-core-memory-l1-1-0.dll
+             1801616C8 Import Address Table
+             1801C7968 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           6 CreateFileMappingW
+
+    bcrypt.dll
+             180161A78 Import Address Table
+             1801C7D18 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          24 BCryptHash
+                          29 BCryptOpenAlgorithmProvider
+                           2 BCryptCloseAlgorithmProvider
+
+    api-ms-win-core-processthreads-l1-1-1.dll
+             180161808 Import Address Table
+             1801C7AA8 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          25 GetThreadContext
+                          48 SetThreadContext
+                          33 OpenProcess
+                          32 IsProcessorFeaturePresent
+                           A FlushInstructionCache
+
+    api-ms-win-core-io-l1-1-0.dll
+             180161598 Import Address Table
+             1801C7838 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           5 GetOverlappedResult
+
+    api-ms-win-core-io-l1-1-1.dll
+             1801615A8 Import Address Table
+             1801C7848 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           0 CancelIo
+
+    api-ms-win-core-psapi-l1-1-0.dll
+             180161850 Import Address Table
+             1801C7AF0 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          14 QueryFullProcessImageNameW
+
+    MMDevAPI.DLL
+             180161120 Import Address Table
+             1801C73C0 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                             Ordinal    17
+
+    api-ms-win-core-toolhelp-l1-1-0.dll
+             180161A00 Import Address Table
+             1801C7CA0 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           8 Process32NextW
+                           0 CreateToolhelp32Snapshot
+                           7 Process32FirstW
+                           9 Thread32First
+                           A Thread32Next
+
+    api-ms-win-core-namedpipe-l1-1-0.dll
+             1801616D8 Import Address Table
+             1801C7978 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           9 PeekNamedPipe
+                           3 CreatePipe
+
+    api-ms-win-core-job-l2-1-0.dll
+             1801615B8 Import Address Table
+             1801C7858 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           6 SetInformationJobObject
+                           0 AssignProcessToJobObject
+                           1 CreateJobObjectW
+
+    api-ms-win-core-registry-l1-1-0.dll
+             180161860 Import Address Table
+             1801C7B00 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           0 RegCloseKey
+                          1E RegOpenKeyExW
+
+    api-ms-win-service-management-l1-1-0.dll
+             180161A68 Import Address Table
+             1801C7D08 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           4 OpenSCManagerW
+
+    OLEAUT32.dll
+             180161130 Import Address Table
+             1801C73D0 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                             Ordinal   201
+                             Ordinal     9
+                             Ordinal     8
+                             Ordinal   200
+
+    MFPlat.DLL
+             1801610F0 Import Address Table
+             1801C7390 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          CF MFStartup
+                          CD MFShutdown
+                          49 MFCreateMediaType
+
+    MFReadWrite.dll
+             180161110 Import Address Table
+             1801C73B0 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           6 MFCreateSourceReaderFromURL
+
+    api-ms-win-core-profile-l1-1-0.dll
+             180161838 Import Address Table
+             1801C7AD8 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           1 QueryPerformanceFrequency
+                           0 QueryPerformanceCounter
+
+    api-ms-win-core-sysinfo-l1-2-0.dll
+             1801619F0 Import Address Table
+             1801C7C90 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          19 GetSystemTimePreciseAsFileTime
+
+    api-ms-win-core-string-obsolete-l1-1-0.dll
+             1801618E0 Import Address Table
+             1801C7B80 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           B lstrlenW
+
+    api-ms-win-core-console-l1-1-0.dll
+             1801613D8 Import Address Table
+             1801C7678 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           8 GetConsoleOutputCP
+                           7 GetConsoleMode
+                          15 WriteConsoleW
+                           F ReadConsoleW
+
+    api-ms-win-core-fibers-l1-1-0.dll
+             180161430 Import Address Table
+             1801C76D0 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           4 FlsSetValue
+                           2 FlsGetValue
+                           1 FlsFree
+                           0 FlsAlloc
+
+    api-ms-win-core-fibers-l1-1-1.dll
+             180161458 Import Address Table
+             1801C76F8 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           5 IsThreadAFiber
+
+    api-ms-win-core-localization-l1-2-0.dll
+             180161658 Import Address Table
+             1801C78F8 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           9 FormatMessageW
+                          15 GetLocaleInfoW
+                          2D IsValidCodePage
+                           B GetCPInfo
+                           A GetACP
+                          18 GetOEMCP
+                          35 LCMapStringW
+                          14 GetLocaleInfoEx
+                          34 LCMapStringEx
+                           5 EnumSystemLocalesW
+                          2F IsValidLocale
+                          23 GetUserDefaultLCID
+                           8 FormatMessageA
+
+    api-ms-win-core-heap-l1-1-0.dll
+             180161568 Import Address Table
+             1801C7808 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           4 HeapCreate
+
+    d3d11.dll
+             180161A98 Import Address Table
+             1801C7D38 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           7 D3D11CreateDeviceAndSwapChain
+
+    SHELL32.dll
+             180161180 Import Address Table
+             1801C7420 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                         1B0 ShellExecuteW
+                         167 SHGetPropertyStoreFromParsingName
+
+    ADVAPI32.dll
+             180161000 Import Address Table
+             1801C72A0 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          FF EnumServicesStatusExW
+                         213 OpenServiceW
+                          65 CloseServiceHandle
+                         245 QueryServiceConfigW
+
+    KERNEL32.dll
+             1801610D8 Import Address Table
+             1801C7378 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                         3CA K32EnumProcessModules
+                         5D7 TerminateJobObject
+
+    SETUPAPI.dll
+             180161158 Import Address Table
+             1801C73F8 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                         16C SetupDiGetDeviceInterfaceDetailW
+                         154 SetupDiGetClassDevsW
+                         13D SetupDiDestroyDeviceInfoList
+                         141 SetupDiEnumDeviceInterfaces
+
+    HID.DLL
+             1801610A8 Import Address Table
+             1801C7348 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           1 HidD_FreePreparsedData
+                           5 HidD_GetHidGuid
+                           C HidD_GetPreparsedData
+                           2 HidD_GetAttributes
+                          16 HidP_GetCaps
+
+    api-ms-win-core-file-l1-2-2.dll
+             180161538 Import Address Table
+             1801C77D8 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           0 AreFileApisANSI
+
+    api-ms-win-core-util-l1-1-0.dll
+             180161A30 Import Address Table
+             1801C7CD0 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           4 EncodePointer
+                           1 DecodePointer
+
+    api-ms-win-core-errorhandling-l1-1-0.dll
+             180161410 Import Address Table
+             1801C76B0 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           F SetUnhandledExceptionFilter
+                           7 RaiseException
+                          11 UnhandledExceptionFilter
+
+    api-ms-win-core-debug-l1-1-0.dll
+             180161400 Import Address Table
+             1801C76A0 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           5 IsDebuggerPresent
+
+    api-ms-win-core-interlocked-l1-1-0.dll
+             180161578 Import Address Table
+             1801C7818 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           1 InterlockedFlushSList
+                           0 InitializeSListHead
+                           3 InterlockedPushEntrySList
+
+    api-ms-win-core-winrt-l1-1-0.dll
+             180161A58 Import Address Table
+             1801C7CF8 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           1 RoGetActivationFactory
+
+    api-ms-win-core-winrt-error-l1-1-1.dll
+             180161A48 Import Address Table
+             1801C7CE8 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                           B RoOriginateLanguageException
+
+  Summary
+
+       26000 .data
+        1000 .fptable
+        D000 .pdata
+       69000 .rdata
+        4000 .reloc
+       17000 .rsrc
+      160000 .text

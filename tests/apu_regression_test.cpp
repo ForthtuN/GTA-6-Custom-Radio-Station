@@ -467,9 +467,17 @@ bool max_recovery_overshoot() {
     CHECK(s.refill && s.cursor == 0);
     g_written += 100;
     fill(s, out.data(), 4, 2);
-    CHECK(!s.refill && s.cursor == g_written - kMaxRecoveryLead + 4);
+    CHECK(!s.refill && s.cursor == 4);
     fill(s, out.data(), 4, 2);
-    CHECK(s.cursor == g_written - kMaxRecoveryLead + 8);
+    CHECK(s.cursor == 8);
+    // The producer must continue above the default 700 ms target during recovery.
+    s.custom = true; s.last_ms = GetTickCount64();
+    g_streams[stream_key(h, 99)] = s;
+    g_written = s.cursor + kRate * 7 / 10;
+    CHECK(game_feed_needed() == (long long)(kMaxRecoveryLead + 2400 - kRate * 7 / 10));
+    g_written = s.cursor + kMaxRecoveryLead + 2400;
+    CHECK(game_feed_needed() == 0);
+    g_streams.erase(stream_key(h, 99));
     // A genuinely overwritten cursor must jump to retained PCM, not normal lead.
     s.refill = true;
     g_written = s.cursor + kRing + 1;

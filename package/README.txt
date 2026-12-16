@@ -22,7 +22,8 @@ the Frontier setup instructions first.
    Local Files > Open Music Folder. Drop in your songs or choose another source.
 4. Tune in. Get in a car and select Custom on the radio wheel. With the wheel
    open, switch sources with Page Down on keyboard, X on Xbox or Square on
-   PlayStation.
+   PlayStation. For one ready-made layout per device, set a controls preset
+   (see Controls presets below).
 
 LISTENING IN THE GAME
 ---------------------
@@ -82,6 +83,15 @@ automatically by default.
 Removing a link leaves downloaded audio in the cache. The default YouTube cache
 limit is 2 GiB. Change it under Advanced > YouTube.
 
+Preload (also under Advanced > YouTube) helps with big playlists, where most
+songs aren't saved yet and each one has to stream before it plays. When a
+YouTube source starts, the mod saves its upcoming songs in the background,
+either a number of songs or a total size (for example 500 MiB), and then goes
+back to saving just the next few. Songs already saved count, the preload size
+can't be more than the cache, and it runs once per source each game session.
+Each saved song is logged as "youtube: saved ..." in radio.log, with how long
+it took.
+
 You can also edit youtube.txt while playing. Use one link per line. To name a
 source, put its name before the link, for example Chill
 Mix=https://music.youtube.com/playlist?list=....
@@ -134,7 +144,8 @@ cache_mb (default 2048 MiB).
 CONTROLS
 --------
 
-These are the defaults for a fresh install. Updates keep your existing bindings.
+These are the defaults for a fresh install (controls_preset=custom). Updates
+keep your existing bindings.
 The wheel shows your assigned shortcuts. A dash means unassigned. The Custom
 on/off shortcut and controller shortcuts for when the wheel is closed start
 unassigned.
@@ -176,6 +187,46 @@ Choose Change key or Change button, release the controls, then press your new ke
 or button combination. Review it and choose Save. Don't include the button that
 opens the wheel in a wheel binding.
 
+Controls presets
+~~~~~~~~~~~~~~~~
+
+Choose Controls preset at the top of Settings > Controls (or set
+controls_preset in radio.ini) to replace every shortcut with one clean layout,
+then restart the game. The menu reminds you when you save.
+
+custom
+  The default. Your own bindings from the menu or the key_ and pad_ lines.
+auto
+  The keyboard keys and the controller buttons below, all at once. The controls
+  box shows the device you used last and switches as soon as you change device.
+xbox / dualsense
+  Controller buttons only, with Xbox or PlayStation names.
+keyboard
+  Keyboard keys only. The controls box and seek bar show no controller buttons.
+
+The controller layout suits the game's hold D-pad Left radio wheel. Everything
+sits under your right thumb, leaving the D-pad, bumpers (stations) and A / Cross
+(radio on and off) to the game.
+
+Action (wheel open)    Xbox               PlayStation           Keyboard
+---------------------  -----------------  --------------------  -----------
+Next / previous song   Tap Menu / View    Tap Options / Create  = / -
+Next / previous source Hold Menu / View   Hold Options / Create . / ,
+                       for 4 s            for 4 s
+Play / pause           Hold RS for 2 s    Hold R3 for 2 s       P
+Volume up / down       Y / B              Triangle / Circle     0 / 9
+Fast-forward / rewind  RT / LT            R2 / L2               O / U
+
+The keyboard keys work without opening the wheel and fit any keyboard,
+including 60% ones without Pause, Home, End or Page keys.
+
+A tap changes the song when you let go, so holding never also skips. Change the
+hold times under Controls > Controller - Radio wheel; the controls box shows
+them, for example Next source (hold 4s). Holds work in a car and on foot,
+with headphones or at a speaker. While a preset is set, the menu shows its
+bindings greyed out; choose Custom to change them. Shuffle and Custom on/off
+stay editable under every preset.
+
 IN-GAME SETTINGS
 ----------------
 
@@ -191,6 +242,15 @@ Match the other stations' volume
 Play songs in order
   Turn off Playback > Shuffle for local, YouTube and Plex tracks. Spotify follows
   if supported. The shuffle shortcut only changes the current session.
+
+Repeat a song
+  Hold R3 on the radio wheel for 2 seconds while the song plays; hold again to
+  stop. Playback > Repeat times sets how many more times it plays (0 = until you
+  stop it). Works on every source but live streams.
+
+Play music kept in another folder
+  Put a Windows shortcut to that folder in the music folder. Its songs play on
+  Custom without being copied.
 
 Resume where I left off when tuning back in
   Turn off Playback > Radio Clock. By default, track lists keep moving while
@@ -433,8 +493,17 @@ Missing progress bar or legend
   Game-only recordings may miss that window. Check radio HUD: in the log.
 
 Wrong buttons or missing icons
-  Check your bindings and Appearance > Controller icons. Use the full installer to
-  restore missing theme files.
+  Check your bindings, controls_preset in radio.ini and Appearance > Controller
+  icons. Use the full installer to restore missing theme files.
+
+Can't rebind in the menu
+  A controls preset owns every binding. Set Controls > Controls preset to
+  Custom and restart.
+
+New settings are missing from radio.ini
+  The mod adds them when it starts. If they're still missing, the installer ran
+  on its own and fetched the public release instead of the build you extracted.
+  Run it from the extracted folder, beside plugins and SOURCE.txt.
 
 Inputs happen twice
   If Larp or Vodka already handles keyboard input, close the game, rename
@@ -465,6 +534,8 @@ KNOWN LIMITATIONS
   same recording.
 - Linked music folders support playback but not in-game removal.
 - Some runners need the alternate settings panel instead of the native pause menu.
+- Controller wheel controls need D-pad Left held down. The game's single-press
+  radio wheel option isn't supported for them yet.
 - The Spotify web player doesn't get game audio effects.
 
 CREDITS

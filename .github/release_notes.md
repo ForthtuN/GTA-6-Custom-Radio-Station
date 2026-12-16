@@ -1,5 +1,58 @@
 GTA6 Custom Radio adds your own **Custom** station to GTA VI's radio wheel (PC, game version 1.0.2.1, VISE).
-Play your own music (MP3, FLAC, WAV, OGG, MP4 / M4A / AAC, WMA), YouTube / YouTube Music playlists, your Plex server, or Spotify on it.
+Play your own music (MP3, FLAC, WAV, OGG, MP4 / M4A / AAC, WMA), YouTube / YouTube Music playlists, your Plex server, Spotify, Apple Music or TIDAL on it.
+
+### New in 1.8.0
+
+**New sources**
+
+- **Apple Music** (thanks to kacperkaluza, PR #45). Turn it on under **Sources**. The Apple Music app or web player plays on Custom, heard through the game like your own music, with its own settings under **Advanced → Apple Music**.
+- **TIDAL** (thanks to Gotischer, PR #43). The TIDAL app plays on Custom the same way. Fixes issue #41 (TIDAL support?), requested by PS1. Streaming sources whose app isn't installed are now hidden.
+
+**Repeat a song** (issue #57, requested by Andrejkrutoi)
+
+- **Hold R3 on the radio wheel** for 2 seconds to repeat the song that's playing. Hold it again to stop. Skipping to another song or changing source stops it too.
+- **Repeat times** on the first Settings page sets how many more times it plays (default 1; 0 = until you stop it). Then the next song plays.
+- Works on local music, YouTube, Plex, Spotify, Apple Music and TIDAL.
+- R3 can share with play / pause (the Xbox, PlayStation and Automatic presets put play / pause there): a quick press plays or pauses, a hold repeats.
+- Optional keyboard and anytime controller buttons for it under **Controls** and **Advanced**.
+
+**Controls presets** (thanks to FallenShoe01, PR #58)
+
+- **One setting for every shortcut.** Choose **Controls preset** at the top of **Settings → Controls** (Automatic, Xbox, DualSense or Keyboard), then restart the game. Custom, the default, keeps your own bindings. It's also `controls_preset` in `radio.ini`.
+- **Built for the hold D-pad Left wheel.** The controller presets keep everything under your right thumb: tap Menu / View (Options / Create) for the next or previous song, hold them for 4 seconds for the next or previous source, hold RS (R3) for 2 seconds to play or pause, and use Y / B (Triangle / Circle) for volume. The D-pad, bumpers and A / Cross stay with the game.
+- **Adjustable hold times** under **Controls → Controller - Radio wheel**, next to the new hold buttons, and the controls box shows them, for example **Next source (hold 4s)**. Holds work in a car and on foot, with headphones or at a speaker.
+- **Keyboard preset for any keyboard.** `=` / `-` songs and `.` / `,` sources (GTA V's song and station keys), **P** play / pause, `0` / `9` volume, O / U seek. No Pause, Home, End or Page keys needed, so it works on 60% keyboards, and it stays clear of the Vodka runner's keys.
+- **`auto` follows your device.** Keyboard keys and controller buttons work together, and the controls box switches to the device you used last. The `keyboard` preset no longer shows R2 / L2 in the controls box or beside the seek bar.
+
+**YouTube preload** (thanks to FallenShoe01, PR #58)
+
+- **Preload** under **Advanced → YouTube** saves a big playlist's upcoming songs as soon as its source starts, so skipping plays at once instead of waiting for each song to stream. Choose **Songs** (how many) or **Size** (how much, up to your cache size), and the mod then goes back to saving just the next few songs. Songs you already have count toward it.
+- **Shuffle and Custom on/off stay yours.** Presets no longer lock them: assign a key or button any time.
+- **No more flickering wheel in the car.** At a low frame rate the car wheel overlay closed and reopened several times a second, and wheel taps were sometimes lost. It now stays open while the game shows the wheel.
+- **Volume keys show the volume.** The bar appears on the open wheel, or a short note when it's closed.
+- **Keyboard keys with headphones.** On foot, song, source and pause keys no longer get ignored for a few seconds between songs.
+- `radio.log` now shows how long each YouTube download took, or why it failed: `youtube: saved … in 6.2 s (4.1 MiB)`.
+
+**More new things**
+
+- **Separate Custom Radio chance for cars and for places.** `car_share` and `place_share` in `radio.ini` set how often passing cars and shops / bars / clubs play Custom (0-100). Unset, both follow `world_share` as before. Requested in issue #55 by etrashbin1-stack.
+- **Shortcuts in the music folder.** Put a Windows shortcut to a folder kept elsewhere in `music` and its songs play on Custom, without copying them. Up to 100,000 songs now (was 20,000). Fixes issue #49 (local files not pulling), reported by henrythe12.
+- **"Shuffle on / off" shows on screen** when you press the shuffle button. Issue #56, asked by poobguy7: shuffle can be toggled with `key_shuffle` / `pad_shuffle` (Settings → Controls).
+- **Runs under Kelvaroq** too (thanks to Gotischer, PR #44).
+
+**Fixes**
+
+- **Music cutting out for a few seconds and coming back.** Custom's music is now kept flowing to the game by how much the game has left, not by Windows' audio device, so a stall in the device no longer starves it. Fixes issue #30, reported by CladInShadows99.
+- **Custom didn't start when you turned it on**, and Spotify didn't start at a speaker on foot (thanks to Gotischer, PR #44). Fixes issue #36, reported by noRynx; should also fix issue #48 (Spotify playback doesn't continue), reported by poobguy7.
+- **Controls box and Now Playing card missing with `renderer=window`** (fullscreen, or when the game isn't the active window). They now draw through VISE's own HUD. Fixes issue #37, reported by ylbela; may also help issue #60 (radio wheel HUD going wrong next to the WorldSmith mod menu), reported by xHeuZx.
+- **Spotify stayed paused** after you paused and played again quickly. It plays again now.
+- **One press, one change:** a button set as both the anytime and the wheel play / pause no longer pauses and plays again at once.
+- **Linux / Proton:** the game counts as focused under Wine, and the plugin now builds with GCC / Clang toolchains for Wine (thanks to Tyaaa-aa, PR #38 and PR #39). Part of issue #33.
+
+**Updating:** Close the game and run this release's installer. Choose **[1] Install / Update**. If you already have **VISE 0.4.0 or 0.5.x**, choose **[2] Custom Radio only** at the VISE prompt. Your music, settings and links stay in place; the new settings are added to `radio.ini` with their defaults. [Installation guide](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/blob/v1.8.0/README.md#install-or-update)
+
+<details>
+<summary>Previous release (1.7.3)</summary>
 
 ### 1.7.3 — Native radio settings on VISE 0.5.0
 
@@ -8,6 +61,8 @@ Play your own music (MP3, FLAC, WAV, OGG, MP4 / M4A / AAC, WMA), YouTube / YouTu
 - **Back** returns to **Custom Radio Settings**. Select it again without closing Pause. The ordinary **Settings** entry still opens the game's preferences.
 
 **Updating:** Close the game and run this release's installer. Choose **[1] Install / Update**. If you already have **VISE 0.4.0 or 0.5.0**, choose **[2] Custom Radio only** at the VISE prompt. You don't need to switch VISE versions. Your music, settings and links stay in place. [Installation guide](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/blob/v1.7.3/README.md#install-or-update)
+
+</details>
 
 <details>
 <summary>Previous release (1.7.2)</summary>

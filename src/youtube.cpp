@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -42,6 +43,20 @@ std::string g_playback;                       // reserved by the single foregrou
 unsigned long long g_playback_active_since = 0; // grace starts when this ID's cache job actually starts
 std::atomic<bool> g_cancel_download{false};  // only set for the active ID under g_mu
 std::multimap<std::string,HANDLE> g_retiring_streams; // terminated, but not yet confirmed empty
+// Preload: when a YouTube source starts playing, save many of its upcoming songs (a song count or
+// a size, never more than the cache holds), then return to the usual few songs ahead. Songs
+// already saved count. Runs once per source until the source or the preload settings change.
+struct Preload {
+    int mode=0, songs=50, mb=500;                 // mode: 0 off, 1 songs, 2 size
+    std::string source;                           // the source being preloaded
+    std::vector<std::string> ids;                 // its upcoming songs, in play order
+    size_t pos=0;                                 // the next one to check
+    int count=0;                                  // songs ready so far
+    unsigned long long bytes=0;                   // their size
+    bool done=true;
+    unsigned gen=0;                               // bumped when the job restarts
+    std::set<std::string> failed;                 // couldn't be saved: skipped this session
+} g_pre;                                          // protected by g_mu
 // Links added while running (yt_add), read by the setup thread after the ones from youtube.txt.
 struct AddJob {
     std::string url;
@@ -596,23 +611,117 @@ void prune_cache()
     }
 }
 
+unsigned long long file_size(const std::wstring& path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a)) return 0;
+    return (unsigned long long)a.nFileSizeHigh << 32 | a.nFileSizeLow;
+}
+
+// Marks a saved song as just used, so trimming the cache removes other songs first.
+void touch(const std::wstring& path)
+{
+    HANDLE h = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    SetFileTime(h, nullptr, nullptr, &now);
+    CloseHandle(h);
+}
+
+// The most the preload may hold: its own target, and never more than 95% of the cache, so the
+// songs it saves aren't trimmed away again. Called with g_mu held.
+unsigned long long preload_limit()
+{
+    unsigned long long limit = ((unsigned long long)g_cache_mb << 20) / 20 * 19;
+    if (g_pre.mode == 2) limit = std::min(limit, (unsigned long long)std::max(0, g_pre.mb) << 20);
+    return limit;
+}
+
+bool preload_pending() // with g_mu held
+{
+    return g_pre.mode && !g_pre.done && g_cache_mb && g_ready && g_pre.pos < g_pre.ids.size();
+}
+
+void finish_preload(const char* why) // with g_mu held
+{
+    if (g_pre.done) return;
+    g_pre.done = true;
+    L("youtube: preload of %s finished (%s): %d song(s) ready, %.0f MiB; back to the usual few songs ahead",
+      g_pre.source.c_str(), why, g_pre.count, g_pre.bytes / 1048576.0);
+}
+
+// The next preload song to download; empty when the preload is finished or another job wins.
+// Counts the songs already saved on the way.
+std::string next_preload()
+{
+    for (;;) {
+        std::string id;
+        unsigned gen;
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            if (g_quit || !g_queue.empty() || g_prune || !preload_pending()) return {};
+            id = g_pre.ids[g_pre.pos];
+            gen = g_pre.gen;
+        }
+        std::wstring have;
+        bool skip = !valid_video_id(id) || plex_track(id);
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            skip = skip || g_pre.failed.count(id);
+        }
+        const bool cached = !skip && yt_cached(id, have);
+        if (cached) touch(have);
+        const unsigned long long size = cached ? file_size(have) : 0;
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (gen != g_pre.gen) continue;   // restarted meanwhile: look again
+        if (g_quit || !g_queue.empty() || g_prune) return {};
+        if (!cached && (id == g_playback || retiring_stream_active(id))) skip = true;
+        if (!skip && !cached) {
+            // Would the next song push the preload over its limit? Stop before it, unless
+            // nothing is ready yet.
+            if (g_pre.count && g_pre.bytes + (g_pre.bytes / g_pre.count) > preload_limit()) {
+                finish_preload("size limit reached");
+                return {};
+            }
+            g_downloading = id;
+            g_cancel_download = false;
+            return id;
+        }
+        ++g_pre.pos;
+        if (cached) { ++g_pre.count; g_pre.bytes += size; }
+        if (g_pre.mode == 1 && g_pre.count >= g_pre.songs) finish_preload("song count reached");
+        else if (g_pre.bytes >= preload_limit()) finish_preload("size limit reached");
+        else if (g_pre.pos >= g_pre.ids.size()) finish_preload("no more songs in the source");
+    }
+}
+
 void cacher()
 {
     for (;;) {
         std::string id;
+        bool preload = false;
         {
             std::unique_lock<std::mutex> lk(g_mu);
-            g_cv.wait(lk, [] { return g_quit || g_prune || !g_queue.empty(); });
+            g_cv.wait(lk, [] { return g_quit || g_prune || !g_queue.empty() || preload_pending(); });
             if (g_quit) return;
             if (g_prune) {
                 g_prune=false; g_deferred_prune=false;
                 lk.unlock(); prune_cache(); continue;
             }
-            id = g_queue.front();
-            g_queue.pop_front();
-            g_downloading = id;
-            g_cancel_download = false;
-            if (g_playback == id) g_playback_active_since = GetTickCount64();
+            if (!g_queue.empty()) {   // the songs about to play come first
+                id = g_queue.front();
+                g_queue.pop_front();
+                g_downloading = id;
+                g_cancel_download = false;
+                if (g_playback == id) g_playback_active_since = GetTickCount64();
+            }
+        }
+        if (id.empty()) {
+            id = next_preload();
+            if (id.empty()) continue;
+            preload = true;
         }
         std::wstring have;
         const bool already_cached = yt_cached(id, have);
@@ -630,20 +739,32 @@ void cacher()
                 Sleep(10);
             } while (true);
         }
+        DWORD code = 1;
+        const auto t0 = GetTickCount64();
         if (!already_cached && !old_stream && !g_quit && !g_cancel_download) {
             std::string out;
-            DWORD code = 1;
             run(ytdlp_cmd(L"-f bestaudio/best --no-playlist --no-mtime -o " + q(g_cache + L"\\%(id)s.%(ext)s") + L" " +
                           q(L"https://www.youtube.com/watch?v=" + widen(id))),
                 out, 600000, &code, &g_cancel_download);
         }
         {
             std::lock_guard<std::mutex> lk(g_mu);
+            const bool interrupted = g_cancel_download || g_quit || old_stream;
+            if (preload && !interrupted && !yt_cached(id, have)) {
+                g_pre.failed.insert(id);
+                if (g_pre.pos < g_pre.ids.size() && g_pre.ids[g_pre.pos] == id) ++g_pre.pos;
+                if (!g_pre.done && g_pre.pos >= g_pre.ids.size()) finish_preload("no more songs in the source");
+            }
             g_downloading.clear();
             g_cancel_download = false;
             if (g_playback == id) g_playback_active_since = 0;
         }
-        if (!already_cached && yt_cached(id, have)) prune_cache();
+        if (!already_cached && yt_cached(id, have)) {
+            L("youtube: saved %s%s in %.1f s (%.1f MiB)", id.c_str(), preload ? " (preload)" : "", (GetTickCount64()-t0)/1000.0, file_size(have)/1048576.0);
+            prune_cache();
+        } else if (!already_cached && !old_stream && code != 0) {
+            L("youtube: cache transfer %s ended (exit %lu after %.1f s)",id.c_str(),(unsigned long)code,(GetTickCount64()-t0)/1000.0);
+        }
     }
 }
 
@@ -723,6 +844,46 @@ void yt_set_cache_limit(int mb)
     g_cache_mb=mb;
     g_prune=mb>0; // Off stops new caching; keep finished files and let the current transfer finish.
     if (!mb) g_queue.clear();
+    ++g_pre.gen; g_pre.pos=0; g_pre.count=0; g_pre.bytes=0;   // recount against the new limit
+    g_cv.notify_all();
+}
+
+void yt_set_preload(int mode,int songs,int mb)
+{
+    std::lock_guard<std::mutex> lk(g_mu);
+    mode=std::clamp(mode,0,2);
+    if (mode==g_pre.mode && songs==g_pre.songs && mb==g_pre.mb) return;
+    g_pre.mode=mode; g_pre.songs=std::max(1,songs); g_pre.mb=std::max(0,mb);
+    // New settings: run again for the source playing now.
+    g_pre.pos=0; g_pre.count=0; g_pre.bytes=0; ++g_pre.gen;
+    g_pre.done=!mode || g_pre.ids.empty();
+    if (!g_pre.done)
+        L("youtube: preloading %s (%s)", g_pre.source.c_str(),
+          mode==1 ? (std::to_string(g_pre.songs)+" songs").c_str() : (std::to_string(g_pre.mb)+" MiB").c_str());
+    g_cv.notify_all();
+}
+
+void yt_preload(const std::string& source,const std::vector<std::string>& all)
+{
+    std::vector<std::string> upcoming;   // YouTube songs only: Plex keeps its own cache
+    upcoming.reserve(all.size());
+    for (const auto& id : all)
+        if (!id.empty() && !plex_track(id)) upcoming.push_back(id);
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (source==g_pre.source) {
+        if (g_pre.done) return;           // finished for this source: the usual few songs ahead
+        g_pre.ids=upcoming;               // follow the play order; recount from the song playing now
+        g_pre.pos=0; g_pre.count=0; g_pre.bytes=0; ++g_pre.gen;
+        g_cv.notify_all();
+        return;
+    }
+    g_pre.source=source;
+    g_pre.ids=upcoming;
+    g_pre.pos=0; g_pre.count=0; g_pre.bytes=0; ++g_pre.gen;
+    g_pre.done=!g_pre.mode || !g_cache_mb || upcoming.empty();
+    if (!g_pre.done)
+        L("youtube: preloading %s (%s)", source.c_str(),
+          g_pre.mode==1 ? (std::to_string(g_pre.songs)+" songs").c_str() : (std::to_string(g_pre.mb)+" MiB").c_str());
     g_cv.notify_all();
 }
 
@@ -783,6 +944,7 @@ void yt_stop()
     for (const auto& entry : g_retiring_streams) CloseHandle(entry.second);
     g_retiring_streams.clear();
     g_prune=g_deferred_prune=false;
+    g_pre.source.clear(); g_pre.ids.clear(); g_pre.done=true; ++g_pre.gen;
 }
 
 bool yt_tools_ready() { return g_ready; }

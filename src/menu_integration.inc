@@ -50,6 +50,8 @@ static void apply_live_option(const fm::menu::Field& f) {
     if (f.key=="level_songs" || f.key=="level_mode" || f.key=="level_target")
         fm::level_configure({g_cfg.level_songs,g_cfg.level_target,g_cfg.level_album});
     if (f.key=="youtube_cache_mb") fm::yt_set_cache_limit(g_cfg.yt_cache_mb);
+    if (f.key=="youtube_cache_mb" || f.key.starts_with("youtube_preload"))
+        fm::yt_set_preload(g_cfg.yt_preload,g_cfg.yt_preload_songs,g_cfg.yt_preload_mb);
     apply_spotify_option(f.key);
     if (f.key == "wheel_text" || f.key == "song_max_chars")
         g_song_seq = ~0u;
@@ -62,6 +64,8 @@ static void apply_live_option(const fm::menu::Field& f) {
     }
     if (f.key == "shuffle")
         g_engine.set_shuffle(g_cfg.shuffle);
+    if (f.key == "repeat_count")
+        g_engine.set_repeat_count(g_cfg.repeat_count);
     if (f.key == "radio_clock" || f.key == "playlist_mode")
         g_engine.set_radio_clock(g_cfg.radio_clock && !g_cfg.playlist_mode);
     if (f.key == "game_radio_volume") {
@@ -72,6 +76,8 @@ static void apply_live_option(const fm::menu::Field& f) {
         fm::game_feed_set_boost_db(g_cfg.music_boost);
     if (f.key == "spotify_boost")
         fm::spotcap_set_boost_db(g_cfg.spotify_boost);
+    if (f.key == "apple_music_boost")
+        fm::spotcap_set_apple_boost_db(g_cfg.apple_music_boost);
 }
 static std::string save_options(const std::vector<fm::menu::SettingEdit>& edits) {
     if (edits.empty()) return {};
@@ -79,10 +85,16 @@ static std::string save_options(const std::vector<fm::menu::SettingEdit>& edits)
     std::string text, err;
     if (!fm::menu::read_file(path,text)) return "Could not load your radio settings.";
     const auto current = fm::menu::values(text);
+    // The preset after this save: a batch that also sets Controls preset uses its new value.
+    auto preset_value=current.count("controls_preset")?current.at("controls_preset"):std::string{};
+    for(const auto& edit:edits) if(edit.field->key=="controls_preset") preset_value=edit.after;
+    const auto* preset=fm::menu::controls_preset(preset_value);
     auto next=text;
     for(const auto& edit:edits){
         const auto& f=*edit.field;
         if(f.tier==fm::menu::Tier::ini) return "This setting is managed in radio.ini.";
+        if(preset && fm::menu::preset_binding(f.key))
+            return "Controls come from the "+preset->name+" preset. Set Controls preset to Custom to change them.";
         if(!fm::menu::valid(f,edit.after)) return "Invalid setting.";
         const auto it=current.find(f.key);
         const auto& actual=it==current.end()?f.def:it->second;
@@ -96,6 +108,28 @@ static std::string save_options(const std::vector<fm::menu::SettingEdit>& edits)
         if(auto failure=preflight_spotify_option(f.key,edit.after); !failure.empty()) return failure;
         next=fm::menu::edited(next,f.key,edit.after);
     }
+    // The preload size can't be more than the cache. Lowering the cache lowers it with it.
+    bool preload_follows=false;
+    {
+        const auto after=fm::menu::values(next);
+        auto number=[&](const char* key){
+            const auto it=after.find(key);
+            return std::atoi((it==after.end()?fm::menu::field(key)->def:it->second).c_str());
+        };
+        const int cache=number("youtube_cache_mb"),preload=number("youtube_preload_mb");
+        bool sets_preload=false,sets_cache=false;
+        for(const auto& edit:edits){
+            sets_preload|=edit.field->key=="youtube_preload_mb";
+            sets_cache|=edit.field->key=="youtube_cache_mb";
+        }
+        if(sets_preload && cache>0 && preload>cache)
+            return "The preload can't be more than the cache size ("+std::to_string(cache)+" MiB).";
+        const int lowest=int(fm::menu::field("youtube_preload_mb")->low);
+        if(sets_cache && !sets_preload && cache>=lowest && preload>cache){
+            next=fm::menu::edited(next,"youtube_preload_mb",std::to_string(cache));
+            preload_follows=true;
+        }
+    }
     const Config c=parse_config(next);
     if(!fm::menu::replace_file(path,text,next,err))return err;
     // Do not activate unrelated startup-only or externally edited fields.
@@ -106,6 +140,7 @@ static std::string save_options(const std::vector<fm::menu::SettingEdit>& edits)
 #include "menu_live.inc"
 #undef LIVE
     }
+    if(preload_follows)g_cfg.yt_preload_mb=c.yt_preload_mb;
     for(const auto& edit:edits) if(!edit.field->restart)apply_live_option(*edit.field);
     return {};
 }
@@ -235,6 +270,8 @@ void setup_radio_menu() {
         if (!fm::menu::read_file(g_dir + L"\\radio.ini", t))
             return false;
         m = fm::menu::values(t);
+        // Show the bindings in effect, not lines a preset overrides.
+        fm::menu::apply_controls_preset(m);
         return true;
     };
     a.save = save_option;
@@ -245,7 +282,8 @@ void setup_radio_menu() {
         if (g_game_sound_tries > 0) return AudioPath::starting;
         return g_cfg.wheel_mode && g_cfg.game_sound ? AudioPath::fallback : AudioPath::compatibility;
     };
-    a.spotify_capture_failed = fm::spotcap_failed;
+    a.spotify_capture_failed = [] { return fm::spotcap_failed(1); };
+    a.apple_capture_failed = [] { return fm::spotcap_failed(2); };
     a.xbox_prompts=xbox_names;
     a.pad_label=[](const std::string &value){return pad_name(parse_pad(value));};
     a.paste = clipboard_text;

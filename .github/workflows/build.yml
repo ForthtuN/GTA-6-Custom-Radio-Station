@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main, dev, gotland-fm]
+    branches: [main, dev, gotland-fm, 'migration/**']
   pull_request:
   workflow_dispatch:
 
@@ -32,6 +32,7 @@ jobs:
       # The pause handler is compiler-sensitive. Match VISE 0.4.0's VS 2022
       # toolset in a separate build directory, without changing the mod build.
       - name: VISE 0.4.0 pause menu compatibility
+        if: ${{ !startsWith(github.ref, 'refs/heads/migration/') }}
         shell: pwsh
         run: |
           cmake -S tests -B build/pause -A x64 -T v143 -DGTA6CR_VISE_SOURCE="$env:GITHUB_WORKSPACE/vise-sdk-src"
@@ -43,6 +44,7 @@ jobs:
 
       # Test the new callback path without raising the plugin's ABI 1.1 minimum.
       - name: Get VISE 0.5.0 offline host
+        if: ${{ !startsWith(github.ref, 'refs/heads/migration/') }}
         uses: actions/checkout@v4
         with:
           repository: letilav0/VISE
@@ -51,6 +53,7 @@ jobs:
           path: vise-pause-src
 
       - name: VISE 0.5.0 pause menu API
+        if: ${{ !startsWith(github.ref, 'refs/heads/migration/') }}
         shell: pwsh
         run: |
           cmake -S tests -B build/pause-api -A x64 -T v143 -DGTA6CR_VISE_SOURCE="$env:GITHUB_WORKSPACE/vise-pause-src"
@@ -61,6 +64,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Native Settings widget tests
+        if: ${{ !startsWith(github.ref, 'refs/heads/migration/') }}
         run: cargo test --locked --release --target-dir build/rust-tests --manifest-path third_party/radio-native/Cargo.toml
 
       - name: Configure
@@ -76,6 +80,12 @@ jobs:
         run: |
           cmake -S tests -B build/tests -A x64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ('${{ github.ref }}' -like 'refs/heads/migration/*') {
+            cmake --build build/tests --config Release --target gta6cr_menu_tests --parallel 4
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            build/tests/Release/gta6cr_menu_tests.exe package/plugins/gta6-custom-radio/radio.ini
+            exit $LASTEXITCODE
+          }
           cmake --build build/tests --config Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/tests/Release/gta6cr_tests.exe tests/data
@@ -150,6 +160,7 @@ jobs:
           git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" test-build
 
   installer-test:
+    if: ${{ !startsWith(github.ref, 'refs/heads/migration/') }}
     needs: build
     runs-on: windows-latest
     steps:

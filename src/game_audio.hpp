@@ -41,6 +41,9 @@ void game_feed_push(const int16_t* stereo, size_t frames, unsigned rate, float g
 void game_feed_set_boost_db(float db);
 // Song change / skip: streams drop what they have not played yet and go straight to the new audio.
 void game_feed_flush();
+// Maximum deficit in 48 kHz frames across active Custom streams, relative to their
+// individual refill targets; 0 means enough PCM, -1 means no active reader.
+long long game_feed_needed();
 // The feed is a live source (Spotify recorded as it plays): the game reads it further behind.
 void game_feed_set_live(bool on);
 // Custom is heard right now (your car on Custom, or a speaker near you): its DJ voice is silenced.

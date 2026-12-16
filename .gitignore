@@ -1,6 +1,11 @@
 build/
 vise-sdk-src/
 dist/
+.hermes.md
+NOTES.md
+logs/
+*_log.txt
+*.log
 /third_party/radio-native/target/
 /package/plugins/gta6-custom-radio/radio-menu-theme/
 # >>> NanoGraph generated files >>>

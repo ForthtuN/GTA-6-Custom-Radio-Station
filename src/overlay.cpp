@@ -65,6 +65,7 @@ using DispatchFn = int(__cdecl*)(int);
 std::atomic<const UiBridge*> g_bridge{nullptr};
 std::atomic<unsigned long long> g_bridge_frame_ms{0};   // last frame drawn through the bridge
 std::atomic<bool> g_reload_fonts{false};
+std::atomic<bool> g_luau_bound{false};   // vise-luau handed us its bridge (it then calls the draw itself)
 thread_local int g_depth = 0;                           // re-entry through another forwarding plugin
 
 // Other loaded plugins exporting both bridge functions, in load order (never this one).
@@ -344,7 +345,9 @@ void run()
         const auto now=GetTickCount64();
         if(now>=repair_at || (!game && now+1800>=repair_at)){
             // A runner can recreate its top-level window during a mode switch.
-            const auto next=static_cast<HWND>(overlay_game_window());
+            // Keep the window already found while it still qualifies: a trainer or another mod's own
+            // window of the same size made the HUD jump between the two (issue #60).
+            const auto next=game && game_candidate(game) ? game : static_cast<HWND>(overlay_game_window());
             if(game!=next){
                 game=next;
                 pkey.clear();nkey.clear();skey.clear();last_key.clear();
@@ -914,6 +917,7 @@ extern "C" __declspec(dllexport) int __cdecl vise_luau_set_ui_bridge(const fm::U
     const int d = fm::g_depth;
     if (d == 0) {
         if (bridge && bridge->size < offsetof(fm::UiBridge, draw_line)) return 1;   // too old to use
+        fm::g_luau_bound = bridge != nullptr;
         fm::g_bridge = bridge;
         fm::g_reload_fonts=true;
         fm::g_bridge_frame_ms=0;
@@ -959,3 +963,91 @@ extern "C" __declspec(dllexport) int __cdecl vise_luau_dispatch_ui(int overlay_o
     }
     return r;
 }
+
+// ---- VISE 0.5+: a HUD draw callback of our own ------------------------------------------------
+// VISE 0.4 / 0.5 hand the Luau UI bridge only to vise-luau.asi, so the mod never got it and drew in
+// separate always-on-top windows (which a fullscreen game, or KWin under Linux, hides). With the
+// "overlay_draw" capability (ABI 1.4) the mod registers its own per-frame HUD callback and takes the
+// same draw bridge from vise_core.dll. The build SDK is ABI 1.1, so the 1.4 slots are read by offset.
+namespace fm {
+namespace {
+using HudFn = void(VISE_CALL*)(void*, const void*);
+struct HudOps {
+    vise_status_t(VISE_CALL* add)(void*, HudFn, void*, vise_handle_t*);
+    vise_status_t(VISE_CALL* remove)(void*, vise_handle_t);
+};
+constexpr size_t kHudOffset = 152;   // ABI 1.4, Windows x64: register_hud, then unregister_hud
+UiBridge g_core_bridge{};
+std::atomic<bool> g_core_tried{false};
+void* g_hud_ctx = nullptr;
+HudOps g_hud_ops{};
+vise_handle_t g_hud{};
+
+const UiBridge* core_bridge()
+{
+    if (g_core_bridge.size) return &g_core_bridge;
+    if (g_core_tried.exchange(true)) return nullptr;
+    using GetFn = int(VISE_CALL*)(void*, uint32_t);
+    GetFn get = nullptr;
+    if (HMODULE core = GetModuleHandleW(L"vise_core.dll")) get = reinterpret_cast<GetFn>(GetProcAddress(core, "vise_core_get_ui_bridge"));
+    if (!get) {   // another file name: find the module that exports it
+        HMODULE mods[512] = {};
+        DWORD needed = 0;
+        if (EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &needed))
+            for (DWORD i = 0; i < needed / sizeof(HMODULE) && !get; ++i)
+                get = reinterpret_cast<GetFn>(GetProcAddress(mods[i], "vise_core_get_ui_bridge"));
+    }
+    UiBridge b{};
+    if (!get || !get(&b, sizeof b) || b.size < offsetof(UiBridge, draw_line) || !b.draw_rect) {
+        if (g_log) g_log("radio HUD: VISE's draw bridge isn't available; the HUD uses its own windows");
+        return nullptr;
+    }
+    g_core_bridge = b;
+    g_bridge = &g_core_bridge;
+    g_reload_fonts = true;
+    if (g_log) g_log("radio HUD: VISE overlay bound (HUD callback)");
+    static std::atomic<bool> watching{false};
+    if (!watching.exchange(true)) std::thread(install_size_watch).detach();
+    return &g_core_bridge;
+}
+
+void VISE_CALL hud_frame(void*, const void*)
+{
+    if (g_luau_bound.load()) return;   // vise-luau forwards its bridge and calls the draw itself
+    const UiBridge* b = core_bridge();
+    if (!b) return;
+    __try {
+        const bool ok = bridge_draw(b);
+        g_bridge_frame_ms = ok ? GetTickCount64() : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_bridge_frame_ms = 0;
+    }
+}
+} // namespace
+
+void overlay_bind_vise_hud(const vise_host_api_v1* host)
+{
+    if (!host || host->abi_major != 1 || host->abi_minor < 4 || host->size < kHudOffset + sizeof(HudOps) ||
+        !host->query_capability)
+        return;
+    int32_t present = 0;
+    if (host->query_capability(host->ctx, {"overlay_draw", 12}, &present) != VISE_OK || !present) return;
+    HudOps ops{};
+    std::memcpy(&ops, reinterpret_cast<const unsigned char*>(host) + kHudOffset, sizeof ops);
+    if (!ops.add || !ops.remove) return;
+    if (ops.add(host->ctx, &hud_frame, nullptr, &g_hud) != VISE_OK) {
+        if (g_log) g_log("radio HUD: VISE refused the HUD callback; the HUD uses its own windows");
+        return;
+    }
+    g_hud_ctx = host->ctx;
+    g_hud_ops = ops;
+}
+
+void overlay_unbind_vise_hud()
+{
+    if (g_hud_ops.remove && g_hud.id) g_hud_ops.remove(g_hud_ctx, g_hud);
+    g_hud = {};
+    g_hud_ops = {};
+    if (g_bridge.load() == &g_core_bridge) g_bridge = nullptr;
+}
+} // namespace fm

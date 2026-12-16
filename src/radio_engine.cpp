@@ -1025,6 +1025,7 @@ void RadioEngine::set_shuffle(bool on)
 
 void RadioEngine::next_track()
 {
+    repeat_ = false;   // another song: the repeat was for the one playing
     if (is_spotify(station_.load())) { spotify_next(); return; }
     if (is_stream(station_.load())) { next_station(); return; }
     track_cmd_ = 0;
@@ -1033,6 +1034,7 @@ void RadioEngine::next_track()
 
 void RadioEngine::prev_track()
 {
+    repeat_ = false;
     if (is_spotify(station_.load())) { spotify_prev(); return; }
     if (is_stream(station_.load())) { prev_station(); return; }
     track_cmd_ = 2;
@@ -1115,6 +1117,10 @@ void RadioEngine::worker()
 {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     Output out;
+    // Playing through the game: the music is paced by the game, a local buffer replaces the device's.
+    std::vector<int16_t> feed_buf;
+    unsigned long long pace_clock = 0;   // no stream of the game reads Custom: real-time pacing from here
+    double pace_ms = 0.0;
     std::unique_ptr<Source> src;
     int src_gen = -1;
     int src_station = -1;
@@ -1266,14 +1272,16 @@ void RadioEngine::worker()
             }
             if (was_playing) { out.pause(); was_playing = false; }
             const float v = volume_gain(volume_.load());
-            // Through the game: Spotify's sound is recorded and fed to Custom like local music, and the app
-            // itself is turned down so it isn't heard directly. If recording doesn't work, it plays directly.
+            // Through the game: the desktop player's sound is recorded and fed to Custom like local music,
+            // and the app itself is turned down so it isn't heard directly. If recording doesn't work, it
+            // plays directly. Both capturable apps are desktop apps (Spotify, TIDAL).
             const SpotifyState sp = spotify_state();
-            const bool feed = play && game_feed_.load() && media == 1 && sp.target == 1 && sp.found && sp.desktop_spotify;
-            spotcap_set(feed, v);
-            game_feed_set_live(feed && !spotcap_failed());
-            spotify_set_volume(feed && !spotcap_failed() ? kSpotifyQuietVolume : std::min(1.0f, v * gain_.load()));
-            const char* app = media == 2 ? "Apple Music" : "Spotify";
+            const bool feed = play && game_feed_.load() && (media == 1 || media == 2 || media == 3) && sp.target == media &&
+                              sp.found && sp.desktop_app;
+            spotcap_set(feed, v, media);
+            game_feed_set_live(feed && !spotcap_failed(media));
+            spotify_set_volume(feed && !spotcap_failed(media) ? kSpotifyQuietVolume : std::min(1.0f, v * gain_.load()));
+            const char* app = media == 2 ? "Apple Music" : media == 3 ? "TIDAL" : "Spotify";
             if (sp.target != media) {
                 // The controller hasn't switched over yet: don't show the last app's song.
                 np_len_ = 0; np_pos_ = 0; seek_ms_ = 0;
@@ -1445,6 +1453,7 @@ void RadioEngine::worker()
         if (!src || gen != src_gen || st != src_station) {
             const bool user_change = src && (gen != src_gen || st != src_station);
             if (user_change) { away_s = 0; clock_skip_s = 0; clock_walk = 0; }   // you picked something: no skipping
+            if (user_change && repeat_.exchange(false)) log_("custom-radio: repeat: off (another song or source)");
             if (back_s >= 0) { away_s = 0; clock_skip_s = back_s; clock_walk = 0; }
             src.reset();
             if (user_change || selected != SIZE_MAX) out.flush();
@@ -1493,6 +1502,12 @@ void RadioEngine::worker()
                         // The current song has claimed its ID. Prioritize the next one, then
                         // cache the current stream after playback has released it.
                         yt_prefetch(upcoming, true);
+                    }
+                    {
+                        std::vector<std::string> preload;
+                        preload.reserve(order.size() - cur_pos);
+                        for (size_t i = cur_pos; i < order.size(); ++i) preload.push_back((*tracks)[order[i]].id);
+                        yt_preload(narrow(s.name), preload);
                     }
                     if (!src) { log_("custom-radio: skipped %s (couldn't play it)", t.title.c_str()); continue; }
                     np_len_ = src->length();
@@ -1589,7 +1604,8 @@ void RadioEngine::worker()
             src->title_changed = false;
             publish_title(src->title, src->song, src->artist);
             game_feed_set_track(src->title.c_str());
-            if (!out.matches(2, src->rate) && !out.open(2, src->rate)) {
+            // Through the game the PC's sound device isn't needed: a device that can't open doesn't stop Custom.
+            if (!game_feed_.load() && !out.matches(2, src->rate) && !out.open(2, src->rate)) {
                 log_("custom-radio: could not open audio output (%u Hz, %u ch)", src->rate, src->channels);
                 src.reset();
                 Sleep(1000);
@@ -1626,7 +1642,7 @@ void RadioEngine::worker()
             }
         }
         if (!was_playing) away_s = 0;
-        if (!was_playing) { out.resume(); was_playing = true; }
+        if (!was_playing) { out.resume(); was_playing = true; pace_clock = 0; }
 
         // Scrubbing: move through the current song (local files).
         if (const int ms = seek_ms_.exchange(0); ms != 0 && !is_stream(src_station) && src->rate) {
@@ -1655,8 +1671,31 @@ void RadioEngine::worker()
         }
 
         size_t frames = 0;
-        int16_t* buf = out.acquire(100, &frames);
-        if (!buf) continue;
+        int16_t* buf = nullptr;
+        const bool through_game = game_feed_.load();
+        if (through_game) {
+            // Through the game: paced by how much of your music the game still has to read, not by the
+            // PC's sound device. A device that stalls for a moment (a headset, a driver, Bluetooth) no
+            // longer stops Custom's music in the game, and a game that reads ahead finds music ready.
+            const long long needed = game_feed_needed();
+            if (needed >= 0) {
+                pace_clock = 0;
+                if (needed == 0) { Sleep(5); continue; }
+            } else {
+                // No stream of the game reads Custom right now: keep time like a radio playing on.
+                const unsigned long long now = GetTickCount64();
+                if (!pace_clock) { pace_clock = now; pace_ms = 0.0; }
+                if (pace_ms > (double)(now - pace_clock) + 300.0) { Sleep(5); continue; }
+            }
+            frames = src->rate / 20;   // 50 ms
+            feed_buf.resize(frames * 2);
+            buf = feed_buf.data();
+        } else {
+            pace_clock = 0;
+            if (!out.matches(2, src->rate) && !out.open(2, src->rate)) { Sleep(1000); continue; }
+            buf = out.acquire(100, &frames);
+            if (!buf) continue;
+        }
         size_t got = 0;
         PcmReadStatus read_status = PcmReadStatus::data;
         const auto cancelled = [&] {
@@ -1739,12 +1778,12 @@ void RadioEngine::worker()
         }
         if (got > 0) {
             if (cancelled()) continue;
-            if (game_feed_.load()) {
+            if (through_game) {
                 const float v = volume_gain(volume_.load());
                 level_gains.resize(got);
                 lev.make_gains(level_gains.data(), got);
                 game_feed_push(buf, got, src->rate, v, level_gains.data());
-                out.submit(got, 0, 0.0f);   // silent: the output only keeps time
+                if (pace_clock) pace_ms += got * 1000.0 / src->rate;
             } else {
                 lev.process(buf, got);
                 lev.report(log_, src->title.c_str());
@@ -1780,6 +1819,17 @@ void RadioEngine::worker()
             if (is_stream(src_station)) {
                 log_("custom-radio: stream ended, reconnecting");
                 Sleep(500);
+            } else if (repeat_ && played > 0) {
+                const int count = repeat_count_.load();
+                if (count == 0 || repeat_left_.load() > 0) {
+                    order_pos = cur_pos;   // repeat: the same song again
+                    if (count > 0) --repeat_left_;
+                    log_("custom-radio: repeat: the same song again%s",
+                         count > 0 ? (" (" + std::to_string(repeat_left_.load()) + " more)").c_str() : "");
+                } else {
+                    repeat_ = false;
+                    log_("custom-radio: repeat: played it %d more time(s); on to the next song", count);
+                }
             }
             src.reset();
         }

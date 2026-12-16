@@ -25,7 +25,7 @@ struct Station {
     std::wstring name;   // shown in the log
     std::string  url;    // empty = local music station
     bool youtube = false;   // url is a YouTube / YouTube Music link (songs come from set_tracks)
-    int  media = 0;         // 1 = Spotify, 2 = Apple Music: an app / web player steered through Windows' media controls
+    int  media = 0;         // 1 = Spotify, 2 = Apple Music, 3 = TIDAL: an app / web player steered through Windows' media controls
 };
 
 struct NowPlaying {
@@ -75,6 +75,11 @@ public:
     void set_spatial(const SpatialParams& p) { std::lock_guard<std::mutex> lk(spatial_mx_); spatial_ = p; }
     void seek_by(int ms);             // scrub the current song (local files); negative = back
     void set_shuffle(bool on);
+    // Repeat (issue #57): the song playing now is marked to play again, repeat_count times (0 = until
+    // the mark is taken off). Changing the song or the source takes it off; so does using it up.
+    void set_repeat(bool on) { repeat_left_ = repeat_count_.load(); repeat_ = on; }
+    void set_repeat_count(int n) { repeat_count_ = n < 0 ? 0 : n; repeat_left_ = repeat_count_.load(); }
+    bool repeat() const { return repeat_; }
     // Radio clock: while Custom isn't heard but the game runs on (another station, out of the car,
     // radio off), its music "keeps playing"; coming back skips ahead by that time, across songs.
     void set_radio_clock(bool on) { clock_on_ = on; }
@@ -89,11 +94,12 @@ public:
 
     int          volume() const { return volume_.load(); }
     int          station_index() const { return station_.load(); }
+    bool         media_source(int i) const { return is_spotify(i); }   // Spotify, Apple Music or TIDAL
     size_t       station_count() const { return (size_t)count(); }
     // Adds a music source while running (any thread; e.g. a YouTube link added in game). Returns its
     // index, or -1 when the list is full (kMaxStations).
     int          add_station(Station s);
-    static constexpr int kMaxLibraryStations=64, kMaxStations=kMaxLibraryStations+1; // Spotify has its own slot
+    static constexpr int kMaxLibraryStations=64, kMaxStations=kMaxLibraryStations+3; // Spotify, Apple Music and TIDAL each have a slot
     std::wstring station_name(int i) const;
     // Takes a source off Custom (or puts it back), e.g. a link removed from youtube.txt while the game
     // runs. Its place stays (indices don't move); switching sources skips it. Taking off the source that
@@ -141,6 +147,8 @@ private:
     using Playlist = std::shared_ptr<const std::vector<YtTrack>>;
     std::vector<Playlist> yt_;   // immutable per-station snapshots; null = loading, empty = failed
     std::atomic<bool> shuffle_{true};
+    std::atomic<bool> repeat_{false};
+    std::atomic<int> repeat_count_{1}, repeat_left_{1};
     std::atomic<bool> clock_on_{false};
     std::atomic<bool> clock_running_{false};
     std::atomic<bool> reshuffle_req_{false};

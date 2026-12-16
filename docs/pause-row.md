@@ -32,7 +32,7 @@ not visible in exclusive fullscreen, try borderless mode.
   Blank selects a game icon instead. The default `station_icon=-1` uses the hidden station slot.
 * Select a number for precise entry. Other text and color drafts support
   typing, paste and individual characters. Save commits; Back discards.
-* **Controls → Controller - Radio wheel**: open the radio wheel or speaker screen on Custom. Tap D-pad
+* **Controls → Controller - Radio wheel**: open the radio wheel or speaker screen on Custom. By default, tap D-pad
   Up for the next song or Down for the previous one. The button that opens
   the wheel is not part of either binding. These work with wheel volume off.
   **Volume step** sets a wheel increment of 1 to 10 percentage points (default five).
@@ -52,10 +52,20 @@ not visible in exclusive fullscreen, try borderless mode.
   **Spotify → Player**: the desktop app can route music through game audio.
   The web player plays directly through your browser, without in-game
   direction or muffling. Automatic prefers the desktop app.
-  **Appearance → Button prompt style** selects PlayStation or Xbox prompts.
+  **Appearance → Controller icons** selects PlayStation or Xbox prompts; Automatic
+  follows the controller you pressed last.
 * To rebind, select **Change key** or **Change button**, release the controls,
   then press the key or button combination. Review it and choose **Save**,
   **Try again** or **Cancel**. **Unassign** asks for confirmation.
+* **Controls → Preset → Controls preset** (top of the tab) picks Custom,
+  Automatic, Xbox, DualSense or Keyboard. Restart the game after choosing one;
+  the menu says so when it saves. Under a preset the shortcut rows show its
+  bindings greyed out; choose Custom to change them. **Restore all** on Controls
+  sets the preset back to Custom first. See
+  [Controls presets](../SETTINGS.md#controls-presets).
+* **Controller - Radio wheel** also has the held actions: **Next source (hold)**,
+  **Previous source (hold)**, **Play / pause (hold)** and their hold times
+  (0 to 10 seconds in half-second steps; select for an exact time, 0 acts on press).
 * **Sources → Local Files** lists local tracks and includes Open Music Folder.
   **Sources → YouTube Links** lists URLs and includes Add copied YouTube link.
   Both have Refresh. Each entry has a details page; failed links can be retried.

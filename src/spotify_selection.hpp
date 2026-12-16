@@ -10,10 +10,11 @@ class SpotifySelection {
 public:
     void preferences(std::string_view player, bool launch) { pending_ = encode(player, launch); }
     void apple_preferences(std::string_view player, bool launch) { apple_ = encode(player, launch); }
+    void tidal_preferences(std::string_view player, bool launch) { tidal_ = encode(player, launch); }
     uint32_t select(int next) {
         const auto previous = active_.load();
         if (target(previous) == next) return previous;
-        const auto policy = next == 1 ? pending_.load() : next == 2 ? apple_.load() : 0u;
+        const auto policy = next == 1 ? pending_.load() : next == 2 ? apple_.load() : next == 3 ? tidal_.load() : 0u;
         const auto word = ((previous & ~31u) + 32u) | (policy << 2) | static_cast<unsigned>(next);
         active_ = word;
         return word;
@@ -33,6 +34,6 @@ private:
     static unsigned encode(std::string_view p, bool open) {
         return (p=="app" ? 1u : p=="browser" ? 2u : p=="window" ? 3u : 0u) | (open ? 4u : 0u);
     }
-    std::atomic<uint32_t> pending_{4}, apple_{4}, active_{0};
+    std::atomic<uint32_t> pending_{4}, apple_{4}, tidal_{4}, active_{0};
 };
 } // namespace fm

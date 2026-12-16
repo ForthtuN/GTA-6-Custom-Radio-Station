@@ -33,4 +33,24 @@ std::string without_link(const std::string &, const std::string &);
 bool read_file(const std::filesystem::path &, std::string &);
 bool replace_file(const std::filesystem::path &, const std::string &expected, const std::string &desired,
                   std::string &error);
+
+// controls_preset= in radio.ini. A preset is a complete binding set: it assigns every key in
+// binding_keys() (an empty value leaves that action unassigned), so the individual key_* / pad_*
+// lines are ignored while it is selected. "custom" (the default) uses those lines instead.
+// The controller presets are built for the game's "hold D-pad Left" radio wheel: the left thumb
+// stays on D-pad Left, the bumpers change stations and A / Cross turns the radio off, so wheel
+// actions use Menu / View and Y / B / X under the right thumb, never the D-pad, bumpers or sticks.
+struct ControlsPreset {
+    std::string name;
+    std::vector<std::pair<std::string, std::string>> bindings;
+};
+// The key_* / pad_* binding fields a preset sets, in catalog order: all of them except shuffle
+// and Custom on/off, which keep their own lines under every preset.
+const std::vector<std::string> &binding_keys();
+bool preset_binding(const std::string &key);
+const std::vector<ControlsPreset> &controls_presets();
+// nullptr for custom, empty or unknown values (case-insensitive): the individual lines apply.
+const ControlsPreset *controls_preset(const std::string &value);
+// The menu's view of radio.ini: binding values replaced with the selected preset's.
+void apply_controls_preset(std::map<std::string, std::string> &values);
 } // namespace fm::menu

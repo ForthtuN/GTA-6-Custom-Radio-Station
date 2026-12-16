@@ -53,6 +53,13 @@ ByHashFn g_orig_hash = nullptr;
 enum class Mode { genre, none, any };
 std::atomic<Mode> g_mode{Mode::genre};
 std::atomic<int> g_share{10};
+std::atomic<int> g_car_share{-1}, g_place_share{-1};   // -1: g_share
+
+int share_for(bool place)
+{
+    const int s = (place ? g_place_share : g_car_share).load();
+    return s < 0 ? g_share.load() : s;
+}
 
 struct Hook {
     uint8_t* target = nullptr;
@@ -73,7 +80,7 @@ uint64_t mix64(uint64_t x)
 
 // Share decision: a fresh roll for each pick, but the same answer while the same asker (calling code,
 // its argument and the station the game chose) keeps asking within 2 seconds: some places ask every frame.
-bool roll(uint64_t key)
+bool roll(uint64_t key, int share)
 {
     struct Seen { uint64_t key; uint64_t tick; bool custom; };
     static Seen s_seen[64] = {};
@@ -86,13 +93,13 @@ bool roll(uint64_t key)
         if (s.tick < oldest->tick) oldest = &s;
     }
     s_rng = mix64(s_rng);
-    *oldest = {key, now, (int)(s_rng % 100) < g_share};
+    *oldest = {key, now, (int)(s_rng % 100) < share};
     return oldest->custom;
 }
 
 // The mode applied to one pick. again() asks the game once more; who/what identify the asker.
 template <class Again>
-uint64_t apply(uint64_t st, Again again, uint64_t who, uint64_t what)
+uint64_t apply(uint64_t st, Again again, uint64_t who, uint64_t what, bool place)
 {
     const Mode mode = g_mode;
     if (mode == Mode::genre) return st;
@@ -101,7 +108,7 @@ uint64_t apply(uint64_t st, Again again, uint64_t who, uint64_t what)
     for (int i = 0; i < 8 && st == custom; ++i) st = again();
     if (st == custom) st = 0;   // nothing but Custom came up: no station, like an empty pick
     // Hand the game Custom only while it is really in the station list (it can drop out until re-added).
-    if (mode == Mode::any && st && roll(mix64(who * 31 + mix64(what) + mix64(st))) && wheel_custom_on_wheel())
+    if (mode == Mode::any && st && roll(mix64(who * 31 + mix64(what) + mix64(st)), share_for(place)) && wheel_custom_on_wheel())
         st = custom;
     return st;
 }
@@ -109,20 +116,20 @@ uint64_t apply(uint64_t st, Again again, uint64_t who, uint64_t what)
 uint64_t detour_genre(uint64_t obj, uint64_t genre)
 {
     const uint64_t st = g_orig_genre(obj, genre);
-    return apply(st, [&] { return g_orig_genre(obj, genre); }, (uint64_t)_ReturnAddress(), genre);
+    return apply(st, [&] { return g_orig_genre(obj, genre); }, (uint64_t)_ReturnAddress(), genre, false);
 }
 
 uint64_t detour_list(uint64_t obj, uint64_t list, uint64_t flag)
 {
     const uint64_t st = g_orig_list(obj, list, flag);
-    return apply(st, [&] { return g_orig_list(obj, list, flag); }, (uint64_t)_ReturnAddress(), list);
+    return apply(st, [&] { return g_orig_list(obj, list, flag); }, (uint64_t)_ReturnAddress(), list, true);
 }
 
 uint64_t detour_hash(uint64_t obj, uint32_t hash)
 {
     const uint64_t st = g_orig_hash(obj, hash);
     if (hash != kAnyStationHash) return st;   // a named station (Custom included) stays what was asked
-    return apply(st, [&] { return g_orig_hash(obj, hash); }, (uint64_t)_ReturnAddress(), hash);
+    return apply(st, [&] { return g_orig_hash(obj, hash); }, (uint64_t)_ReturnAddress(), hash, false);
 }
 
 uint8_t* alloc_near(uint8_t* where)
@@ -258,8 +265,14 @@ void world_mix_set_policy(LogFn L, const char* world_genre, int share, bool hook
     if (mode == Mode::none)
         L("world mix: never: a car or place whose pick lands on Custom picks again (world_genre=none)");
     else if (mode == Mode::any)
-        L("world mix: any genre: about %d%% of the stations picked for cars and places become Custom "
-          "(world_genre=any, world_share=%d; fixed stations stay)", g_share.load(), g_share.load());
+        L("world mix: any genre: about %d%% of the stations picked for cars and %d%% for places become Custom "
+          "(world_genre=any; fixed stations stay)", share_for(false), share_for(true));
+}
+
+void world_mix_set_shares(int cars, int places)
+{
+    g_car_share = cars < 0 ? -1 : cars > 100 ? 100 : cars;
+    g_place_share = places < 0 ? -1 : places > 100 ? 100 : places;
 }
 
 void world_mix_uninstall()

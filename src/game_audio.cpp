@@ -31,9 +31,9 @@ constexpr uintptr_t kEnqueueIatRva = 0x6794158;
 constexpr uintptr_t kDequeueIatRva = 0x6794148;
 constexpr uint32_t kActivate = 1, kDeactivate = 2, kProcess = 3, kReset = 5;
 constexpr unsigned kRate = 48000;                  // the game's decode rate
-constexpr size_t kRing = kRate * 4;                // 4 s of your music, stereo
+constexpr size_t kRing = kRate * 8;                // 8 s of your music, stereo
 constexpr uint64_t kLead = kRate * 35 / 100;       // a new stream starts this far behind the newest sample
-constexpr uint64_t kTooOld = kRate * 2;            // a stream further behind than this jumps forward
+constexpr uint64_t kTooOld = kRate * 4;            // a stream further behind than this jumps forward
 // Keep normal playback responsive. Only after a real underrun do we build a larger cushion;
 // repeated underruns grow it, while sustained clean playback slowly returns to kLead.
 constexpr uint64_t kRecoveryLead = kRate * 45 / 100;
@@ -854,6 +854,25 @@ void game_feed_flush()
     g_work.clear();
     g_staged.clear();
     g_quiet_until = GetTickCount64() + 4000;
+}
+
+long long game_feed_needed()
+{
+    // Lock order as in the packet hook: streams, then the ring.
+    std::lock_guard<std::mutex> sl(g_st_mu);
+    std::lock_guard<std::mutex> rl(g_ring_mu);
+    const unsigned long long now = GetTickCount64();
+    long long needed = -1;
+    for (const auto& kv : g_streams) {
+        const Stream& s = kv.second;
+        if (!s.custom || !s.cursor_set || now - s.last_ms > 500) continue;
+        const uint64_t from = s.cursor < g_flush_at ? g_flush_at : s.cursor;
+        const long long d = g_written > from ? (long long)(g_written - from) : 0;
+        const long long lead = g_live.load() ? kLeadLive : kLead;
+        const long long target = (std::max)(48000LL * 7 / 10, (std::max)(lead, (long long)s.recovery_lead) + 2400);
+        needed = (std::max)(needed, (std::max)(0LL, target - d));
+    }
+    return needed;
 }
 
 bool game_audio_custom_heard(unsigned ms)

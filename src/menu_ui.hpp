@@ -19,7 +19,7 @@ struct Actions {
     std::function<std::vector<std::pair<std::string, std::string>>()> links; // URL, label
     std::function<std::string(const std::string &)> remove, link_status, retry;
     std::function<AudioPath()> audio;
-    std::function<bool()> spotify_capture_failed, xbox_prompts;
+    std::function<bool()> spotify_capture_failed, apple_capture_failed, xbox_prompts;
     std::function<std::string(const std::string &)> pad_label;
 };
 enum class Footer { rows, reset, inline_reset, minus, plus };
@@ -217,6 +217,8 @@ struct Menu {
     void select_tab(const std::string &, int);
     AudioPath audio_path() const { return opened_audio; }
     bool show_field(const Field &, Tier) const;
+    bool preset_active() const;
+    void reload_after(const Field &);
     void start_edit(const Field &, int);
     void go(int, int selected = 0);
     void save();
@@ -246,6 +248,7 @@ struct Menu {
     bool advanced = false, specific_genre = false;
     AudioPath opened_audio = AudioPath::game;
     bool opened_without_spotify_capture = false;
+    bool opened_without_apple_capture = false;
     std::string group, url, linkname, draft, original;
     std::string binding_title, binding_key, binding_pad;
     const Field *spec = nullptr;

@@ -15,10 +15,13 @@ struct Json {
     double num = 0;
     std::string str;
     std::vector<Json> arr;
-    std::vector<std::pair<std::string, Json>> obj;
+    // Object members, kept as parallel vectors: std::vector<std::pair<..., Json>> inside Json needs Json
+    // to be complete, which libstdc++ (unlike MSVC's STL) rejects.
+    std::vector<std::string> obj_keys;
+    std::vector<Json> obj_vals;
     const Json* get(const char* k) const
     {
-        for (auto& [key, v] : obj) if (key == k) return &v;
+        for (size_t i = 0; i < obj_keys.size(); ++i) if (obj_keys[i] == k) return &obj_vals[i];
         return nullptr;
     }
     std::string s(const char* k) const { const Json* v = get(k); return v && v->kind == Str ? v->str : std::string(); }
@@ -84,8 +87,9 @@ struct JsonParser {
                 ws();
                 if (p >= e || *p != ':') { ok = false; break; }
                 ++p;
-                v.obj.emplace_back(std::move(k), Json{});
-                if (!value(v.obj.back().second)) { ok = false; break; }
+                v.obj_keys.emplace_back(std::move(k));
+                v.obj_vals.emplace_back();
+                if (!value(v.obj_vals.back())) { ok = false; break; }
                 ws();
                 if (p < e && *p == ',') { ++p; continue; }
                 if (p < e && *p == '}') { ++p; break; }

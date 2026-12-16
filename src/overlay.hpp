@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vise.h>
+
 #include "radio_engine.hpp"
 #include "wheel_probe.hpp"
 
@@ -158,6 +160,9 @@ struct OverlayState {
 // The game's main window (null if not found).
 void* overlay_game_window();
 void overlay_start(LogFn log);
+// VISE 0.5+ ("overlay_draw"): draw the HUD through VISE's own overlay from a HUD callback.
+void overlay_bind_vise_hud(const vise_host_api_v1* host);
+void overlay_unbind_vise_hud();
 void overlay_stop();
 void overlay_update(const OverlayState& s);
 

@@ -1,4 +1,5 @@
 #include "../src/menu_settings.hpp"
+#include "../src/wheel_hold.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -161,14 +162,15 @@ int main(int argc, char **argv) {
         T(valid(f, f.def));
         T(!f.description.empty() && f.description.size() <= 74);
     }
-    for(const auto &f:fields()) if(f.tier!=Tier::ini) { T(!f.restart); }
+    // In the menu only the controls preset waits for a restart (the menu says so when it saves).
+    for(const auto &f:fields()) if(f.tier!=Tier::ini) { T(!f.restart || f.key == "controls_preset"); }
     T(field("radio_clock")->label=="Radio Clock" && field("radio_clock")->def=="1");
     T(field("playlist_mode")->label=="Playlist Mode" && field("playlist_mode")->def=="0");
     T(field("playlist_mode")->tier==Tier::regular && !field("playlist_mode")->restart);
     T(values(cfg).at("playlist_mode")=="0");
     T(field("pause_when_unfocused")->label=="Pause when unfocused" && field("pause_when_unfocused")->def=="0");
     T(values(cfg).at("radio_clock")=="1" && values(cfg).at("pause_when_unfocused")=="0");
-    T(keys.size() == 88 && !keys.count("pad_scrub_hold"));
+    T(keys.size() == 105 && !keys.count("pad_scrub_hold"));
     T(keys.count("key_add_youtube") == 0 && keys.count("pad_add_youtube") == 0);
     T(field("now_playing") && field("now_playing")->def == "1" && valid(*field("now_playing"), "2"));
     T(field("now_playing_x")->tier == Tier::ini && field("now_playing_y")->tier == Tier::ini);
@@ -176,19 +178,136 @@ int main(int argc, char **argv) {
                           "car_muffle", "play_from_radios", "radio_range", "radio_volume", "spatial_sound", "mode",
                           "game_sound", "media_slider", "station_icon", "youtube_auto_update", "custom_logo"})
         T(field(k) && field(k)->tier == Tier::ini);
-    for (const char *k : {"level_mode", "level_target", "music_boost", "spotify_player", "spotify_boost", "volume_step",
+    // The controls preset and the held wheel actions live in Settings -> Controls and apply at once.
+    for (const char *k : {"controls_preset", "pad_wheel_pause", "pad_wheel_hold_next_source",
+                          "pad_wheel_hold_prev_source", "pause_hold_seconds", "source_hold_seconds"})
+        T(field(k) && field(k)->tier == Tier::regular && field(k)->group == "Controls" &&
+          field(k)->restart == (std::string(k) == "controls_preset"));
+    for (const char *k : {"level_mode", "level_target", "music_boost", "spotify_player", "spotify_boost",
+                          "apple_music_player", "apple_music_launch", "apple_music_boost", "volume_step",
                           "youtube_cache_mb", "key_toggle"})
         T(field(k) && field(k)->tier == Tier::advanced);
-    for (const char *k : {"volume", "shuffle", "world_genre", "world_share", "key_pause", "pad_pause", "wheel_volume"})
+    for (const char *k : {"volume", "shuffle", "world_genre", "world_share", "key_pause", "pad_pause", "wheel_volume", "apple_music"})
         T(field(k) && field(k)->tier == Tier::regular);
     const auto packaged = values(cfg);
     for (auto &kv : packaged)
         T(keys.count(kv.first));
-    // The remaining catalog keys are unshipped compatibility settings or build-gated Apple Music settings.
+    // The remaining catalog keys are unshipped compatibility settings.
     for (const auto &key : keys)
-        T(packaged.count(key) || key == "media_slider" || key == "speaker_bar_x" || key == "speaker_bar_y" ||
-          key == "apple_music" || key == "apple_music_player" || key == "apple_music_launch");
+        T(packaged.count(key) || key == "media_slider" || key == "speaker_bar_x" || key == "speaker_bar_y");
     T(!field("key_menu") && !field("pad_menu"));
+    {
+        // Tap / hold on one wheel button (src/wheel_hold.hpp).
+        using G = fm::WheelHold;
+        constexpr uint16_t start = 0x0010, rs = 0x0080, rb = 0x0200;
+        G s;
+        // Tap shorter than the hold time: the song skip fires on release, never the hold.
+        T(s.poll(start, true, true, 4000, true, start, 1000) == G::none);
+        T(s.poll(start, true, true, 4000, true, start, 4999) == G::none);
+        T(s.poll(start, true, true, 4000, true, 0, 5000) == G::tap);
+        // Held for the hold time: the hold fires once, and releasing does not also skip.
+        s = {};
+        T(s.poll(start, true, true, 4000, true, start, 1000) == G::none);
+        T(s.poll(start, true, true, 4000, true, start, 5000) == G::hold);
+        T(s.poll(start, true, true, 4000, true, start, 9000) == G::none);
+        T(s.poll(start, true, true, 4000, true, 0, 9100) == G::none);
+        // No hold action on the button: the tap fires on press, as wheel buttons always did.
+        s = {};
+        T(s.poll(start, true, false, 0, true, start, 1000) == G::tap);
+        T(s.poll(start, true, false, 0, true, 0, 1100) == G::none);
+        // Hold only (R3 play / pause): nothing on a short press, the hold after two seconds.
+        s = {};
+        T(s.poll(rs, false, true, 2000, true, rs, 1000) == G::none);
+        T(s.poll(rs, false, true, 2000, true, 0, 2500) == G::none);
+        T(s.poll(rs, false, true, 2000, true, rs, 3000) == G::none);
+        T(s.poll(rs, false, true, 2000, true, rs, 5000) == G::hold);
+        // 0 seconds = on press.
+        s = {};
+        T(s.poll(rs, false, true, 0, true, rs, 1000) == G::hold);
+        // Closing the wheel cancels; a press that started with the wheel closed never counts.
+        s = {};
+        T(s.poll(start, true, true, 4000, true, start, 1000) == G::none);
+        T(s.poll(start, true, true, 4000, false, start, 2000) == G::none);
+        T(s.poll(start, true, true, 4000, true, start, 6000) == G::none);
+        T(s.poll(start, true, true, 4000, true, 0, 6100) == G::none);
+        s = {};
+        T(s.poll(start, true, true, 4000, false, start, 1000) == G::none);
+        T(s.poll(start, true, true, 4000, true, start, 6000) == G::none);
+        // An extra bumper makes it a different shortcut; unbound never fires.
+        s = {};
+        T(s.poll(start, true, false, 0, true, start | rb, 1000) == G::none);
+        T(G{}.poll(0, true, true, 0, true, 0xffff, 1000) == G::none);
+        // The legend shows the hold time from radio.ini; 0 s acts on press, so no "hold".
+        T(fm::hold_label("Next source", 4) == "Next source (hold 4s)");
+        T(fm::hold_label("Play / pause", 2) == "Play / pause (hold 2s)");
+        T(fm::hold_label("Play / pause", 1.5f) == "Play / pause (hold 1.5s)");
+        T(fm::hold_label("Play / pause", 0.25f) == "Play / pause (hold 0.3s)");
+        T(fm::hold_label("Next source", 0) == "Next source");
+    }
+    {
+        // Every preset is a complete, valid binding set, built for the hold D-pad Left radio wheel.
+        size_t bindings = 0;
+        for (auto &f : fields()) bindings += f.kind == "key" || f.kind == "pad";
+        T(bindings == 31);
+        // Shuffle and Custom on/off stay the user's own under every preset.
+        for (const char *kept : {"key_shuffle", "pad_shuffle", "key_toggle", "pad_toggle", "key_repeat", "pad_repeat",
+                                 "pad_wheel_hold_repeat"})
+            T(field(kept) && !preset_binding(kept));
+        T(preset_binding("key_pause") && preset_binding("pad_wheel_vol_up"));
+        bindings = binding_keys().size();
+        T(bindings == 24);
+        std::string choices = "custom";
+        for (auto &p : controls_presets()) {
+            choices += "|" + p.name;
+            T(p.bindings.size() == bindings);
+            for (size_t i = 0; i < bindings; ++i) {
+                const auto &[key, value] = p.bindings[i];
+                T(key == binding_keys()[i] && valid(*field(key), value));
+                const bool pad = field(key)->kind == "pad";
+                // A preset only binds its own device: no stray keyboard keys on a controller preset.
+                // auto is the one preset with both: the keyboard keys and the controller wheel buttons.
+                T(value.empty() || p.name == "auto" || pad == (p.name != "keyboard"));
+                if (!pad || value.empty()) continue;
+                T(key.starts_with("pad_wheel_"));   // wheel closed = driving: no anytime pad shortcuts
+                // D-pad Left is held, the bumpers change stations and A / Cross turns the radio off.
+                // R3 is only for the held play / pause, where clicking the right stick is deliberate.
+                for (const char *busy : {"LEFT", "RIGHT", "UP", "DOWN", "RB", "LB", "R1", "L1", "LS", "L3", "A", "CROSS",
+                                         "RS", "R3"}) {
+                    std::string chord = "+" + value + "+";
+                    const bool r3 = std::string(busy) == "RS" || std::string(busy) == "R3";
+                    if (r3 && key == "pad_wheel_pause") continue;
+                    T(chord.find(std::string("+") + busy + "+") == std::string::npos);
+                }
+            }
+        }
+        T(field("controls_preset")->choices == choices && field("controls_preset")->def == "custom");
+        T(controls_preset(" XBox ") && controls_preset(" XBox ")->name == "xbox");
+        T(!controls_preset("custom") && !controls_preset("") && !controls_preset("xbox360"));
+        std::map<std::string, std::string> m{{"controls_preset", "dualsense"}, {"pad_wheel_vol_up", "UP"}, {"volume", "5"}};
+        apply_controls_preset(m);
+        T(m.at("pad_wheel_vol_up") == "TRIANGLE" && m.at("pad_wheel_next_track") == "OPTIONS" && m.at("key_pause").empty() && m.at("volume") == "5");
+        // Songs on a tap, sources on a hold of the same button, play / pause on a held R3.
+        for (auto &p : controls_presets()) {
+            if (p.name == "keyboard") continue;
+            std::map<std::string, std::string> b(p.bindings.begin(), p.bindings.end());
+            T(b.at("pad_wheel_hold_next_source") == b.at("pad_wheel_next_track"));
+            T(b.at("pad_wheel_hold_prev_source") == b.at("pad_wheel_prev_track"));
+            T(b.at("pad_wheel_pause") == (p.name == "dualsense" ? "R3" : "RS"));
+            T(b.at("pad_wheel_source").empty());   // sources are on the held song buttons
+        }
+        // auto = the keyboard preset's keys plus the Xbox preset's buttons (DualSense: the same buttons).
+        for (size_t i = 0; i < bindings; ++i) {
+            const auto &a = controls_preset("auto")->bindings[i].second;
+            const auto &x = controls_preset("xbox")->bindings[i].second;
+            const auto &k = controls_preset("keyboard")->bindings[i].second;
+            T((x.empty() || k.empty()) && a == x + k);
+        }
+        T(field("pause_hold_seconds")->def == "2" && field("source_hold_seconds")->def == "4");
+        T(valid(*field("source_hold_seconds"), "0") && !valid(*field("source_hold_seconds"), "11"));
+        m = {{"controls_preset", "custom"}, {"pad_wheel_vol_up", "UP"}};
+        apply_controls_preset(m);
+        T(m.size() == 2 && m.at("pad_wheel_vol_up") == "UP");
+    }
     T(!packaged.count("key_menu") && !packaged.count("pad_menu"));
     T(!valid(*field("volume"), "nan"));
     T(!valid(*field("volume"), "1.5"));
