@@ -2,6 +2,14 @@
 #include "../src/menu_shared_pause.hpp"
 #include "playlist_hud_checks.inc"
 static int check_playlist_focus(){
+    fm::PlaylistPromptInput prompts;
+    constexpr unsigned opener=32;
+    prompts.update(opener,0,true); REQUIRE(prompts.keyboard);
+    prompts.update(opener,opener,true); REQUIRE(prompts.keyboard); // delayed virtual pad mirror
+    prompts.update(0,0,true); REQUIRE(prompts.keyboard);
+    prompts.update(0,opener,true); REQUIRE(!prompts.keyboard);
+    prompts.update(fm::PlaylistFocus::down,opener|fm::PlaylistFocus::down,true); REQUIRE(prompts.keyboard);
+    prompts.update(0,0,false); REQUIRE(prompts.keyboard);
     fm::PlaylistSnapshot q;
     q.revision=1; q.station=2; q.current=1; q.entries.resize(4);
     using PF=fm::PlaylistFocus;

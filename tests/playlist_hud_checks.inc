@@ -14,6 +14,7 @@ static int check_playlist_hud(){
     for(int i=0;i<1000;++i)snapshot->entries[5000].title+="\xD0\x96";
     state.playlist=snapshot;
     state.playlist_selected=5000;
+    state.controls.push_back({"Next source","F8","R1 + Triangle"});
     for(const auto& [w,h]:{std::pair{1920.f,1080.f},{1280.f,720.f},{3440.f,1440.f},{1024.f,768.f}}){
         size_t measured=0;
         auto measure=[&](hud::Face,const std::string& t){++measured;return hud::Size{h*.011f*t.size(),h*.022f};};
@@ -28,7 +29,7 @@ static int check_playlist_hud(){
         const hud::Obstacles obstacles(state.corners,w,h);
         REQUIRE(!obstacles.map.intersects(card.x,card.y,card.w,card.h));
         REQUIRE(!obstacles.vehicle.intersects(card.x,card.y,card.w,card.h));
-        REQUIRE(card.labels.size()<=34 && measured<200);
+        REQUIRE(card.labels.size()<=36 && measured<200);
         bool index=false,current=false,selected=false,duration=false,passive=false;
         size_t rows=0;
         for(const auto& l:card.labels){
@@ -38,20 +39,37 @@ static int check_playlist_hud(){
             selected|=l.text.starts_with("Track 5000");
             rows+=l.text.starts_with("Track ");
             duration|=l.text=="3:05";
-            passive|=l.text=="Press D-pad Down / Down to control playlist";
+            passive|=l.text=="Control playlist";
         }
         REQUIRE(index && current && selected && duration && passive && rows>=7 && rows<=9);
         auto has=[](const hud::Card& c,const char* t){return std::any_of(c.labels.begin(),c.labels.end(),[&](const auto& l){return l.text==t;});};
+        auto glyph=[](const hud::Card& c,const char* key,const char* image){return std::any_of(c.glyphs.begin(),c.glyphs.end(),[&](const auto& g){return g.key==key && g.image && std::string_view(g.image)==image;});};
+        auto family=[](const hud::Card& c,bool keyboard,const char* prefix){
+            return !c.glyphs.empty() && std::all_of(c.glyphs.begin(),c.glyphs.end(),[&](const auto& g){
+                return g.keyboard==keyboard && (!g.image || keyboard || std::string_view(g.image).starts_with(prefix)) &&
+                    g.x>=0 && g.y>=0 && g.x+g.w<=c.w+.01f && g.y+g.h<=c.h+.01f;
+            });
+        };
+        REQUIRE(family(card,false,"ps-") && glyph(card,"D-pad Down","ps-down") && glyph(card,"R1","ps-rb"));
         state.playlist_focused=true;
         auto focused=hud::playlist_layout(state,w,h,measure);
         REQUIRE(focused.x==card.x && focused.y==card.y && focused.w==card.w && focused.h==card.h);
-        REQUIRE(has(focused,"CONTROL ACTIVE") && has(focused,"Cross / Enter: Play") && !has(focused,"NOT FOCUSED"));
+        REQUIRE(has(focused,"CONTROL ACTIVE") && has(focused,"Play") && !has(focused,"NOT FOCUSED"));
+        REQUIRE(family(focused,false,"ps-") && glyph(focused,"Cross","ps-a") && glyph(focused,"Circle","ps-b"));
         state.xbox_names=true;
-        REQUIRE(has(hud::playlist_layout(state,w,h,measure),"A / Enter: Play"));
+        auto xbox=hud::playlist_layout(state,w,h,measure);
+        REQUIRE(family(xbox,false,"xbox-") && glyph(xbox,"A","xbox-a") && glyph(xbox,"B","xbox-b"));
+        state.playlist_keyboard=true;
+        auto keys=hud::playlist_layout(state,w,h,measure);
+        REQUIRE(family(keys,true,"") && glyph(keys,"Enter","keys-enter") && glyph(keys,"Esc","keys-esc"));
+        REQUIRE(keys.x==focused.x && keys.y==focused.y && keys.w==focused.w && keys.h==focused.h);
         state.playlist_loading=true;
         auto loading=hud::playlist_layout(state,w,h,measure);
-        REQUIRE(has(loading,"Loading playlist...") && !has(loading,"A / Enter: Play"));
-        state.playlist_loading=state.playlist_focused=state.xbox_names=false;
+        REQUIRE(has(loading,"Loading playlist...") && !has(loading,"Play") && family(loading,true,"") && glyph(loading,"Esc","keys-esc"));
+        state.playlist_loading=state.playlist_focused=false;
+        auto passive_keys=hud::playlist_layout(state,w,h,measure);
+        REQUIRE(family(passive_keys,true,"") && glyph(passive_keys,"F8","kbd-f8") && has(passive_keys,"Control playlist"));
+        state.xbox_names=state.playlist_keyboard=false;
         state.playlist_selected=SIZE_MAX;
         auto end=hud::playlist_layout(state,w,h,measure);
         REQUIRE(std::any_of(end.labels.begin(),end.labels.end(),[](const auto& l){return l.text=="Track 9999";}));

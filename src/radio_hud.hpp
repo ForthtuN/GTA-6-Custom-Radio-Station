@@ -103,6 +103,17 @@ void keycap(const Glyph& g,Rect rect,Text text){
     }
     rect(g.x,y,g.w,h,.06f,round);
     rect(g.x+rim,y+rim,g.w-2*rim,h-2*rim,.98f,round*.8f);
+    if(g.keyboard && (g.key=="Up" || g.key=="Down")){
+        const float cx=g.x+g.w*.5f,cy=y+h*.5f;
+        const float sign=g.key=="Up"?-1.f:1.f;
+        rect(cx-h*.045f,cy-h*.25f,h*.09f,h*.50f,.08f,h*.025f);
+        for(int i=0;i<5;++i){
+            const float dx=h*.047f*i,dy=sign*h*(.25f-.047f*i);
+            rect(cx-dx-h*.045f,cy+dy-h*.045f,h*.09f,h*.09f,.08f,h*.02f);
+            rect(cx+dx-h*.045f,cy+dy-h*.045f,h*.09f,h*.09f,.08f,h*.02f);
+        }
+        return;
+    }
     // Resolution-independent button marks. These use only the same rounded
     // primitives already supported by both renderers; no external sprites.
     if(!g.keyboard){
@@ -280,21 +291,48 @@ Card playlist_layout(const OverlayState& s,float sw,float sh,Measure measure){
         if(time_fits)label(button,duration,c.w-pad-dw,y+row*.5f,dw,.78f);
     }
     const float y=head+rows*row;
+    const bool kb=s.playlist_keyboard;
+    // Same graphical prompts as the regular HUD, but never combine input families.
+    auto hint=[&](float cy,std::string keys,std::string_view action,float shade=1.f){
+        float x=pad;
+        std::vector<Glyph> glyphs;
+        std::vector<Label> joins;
+        for(size_t i=0;i<keys.size();){
+            const auto plus=kb?std::string::npos:keys.find(" + ",i);
+            const auto alt=keys.find(" / ",i);
+            const auto j=std::min(plus,alt);
+            auto key=keys.substr(i,j-i);
+            auto g=prompt(kb,s.xbox_names,key,measure(button,key),em*1.22f);
+            g.x=x;g.y=cy-g.h*.5f;x+=g.w+gap;
+            glyphs.push_back(std::move(g));
+            if(j==std::string::npos)break;
+            const std::string op=j==plus?"+":"/";
+            const auto m=measure(button,op);
+            joins.push_back({button,op,x,cy-m.h*.5f,m.w,m.h,.78f});
+            x+=m.w+gap;i=j+3;
+        }
+        if(glyphs.empty() || x+measure(button,"...").w>c.w-pad)return;
+        c.glyphs.insert(c.glyphs.end(),glyphs.begin(),glyphs.end());
+        c.labels.insert(c.labels.end(),joins.begin(),joins.end());
+        label(button,action,x,cy,c.w-pad-x,shade);
+    };
+    const float first_line=y+em*.65f;
+    const float second_line=first_line+em+gap,third_line=second_line+em+gap;
+    const std::string back=kb?"Esc":s.xbox_names?"B":"Circle";
     if(s.playlist_loading){
-        label(button,"Loading playlist...",pad,y+em*.6f,c.w-2*pad,.94f);
-        label(button,"Release wheel: Close",pad,y+em*2.6f+gap*2,c.w-2*pad,.78f);
+        label(button,"Loading playlist...",pad,first_line,c.w-2*pad,.94f);
+        if(s.playlist_focused)hint(second_line,back,"Release focus",.94f);
+        label(button,"Release wheel: Close",pad,third_line,c.w-2*pad,.78f);
     }else if(s.playlist_focused){
-        label(button,"D-pad Up/Down / Up/Down: Browse",pad,y+em*.6f,c.w-2*pad,.94f);
-        label(button,s.xbox_names?"A / Enter: Play":"Cross / Enter: Play",pad,y+em*1.6f+gap,c.w-2*pad,.94f);
-        label(button,s.xbox_names?"B / Esc: Release focus | Release wheel: Close":"Circle / Esc: Release focus | Release wheel: Close",pad,y+em*2.6f+gap*2,c.w-2*pad,.78f);
+        hint(first_line,kb?"Up / Down":"D-pad Up / D-pad Down","Browse",.94f);
+        hint(second_line,kb?"Enter":s.xbox_names?"A":"Cross","Play",.94f);
+        hint(third_line,back,"Release focus | Release wheel: Close",.78f);
     }else{
-        label(button,"Press D-pad Down / Down to control playlist",pad,y+em*.6f,c.w-2*pad,.94f);
-        label(button,"Release wheel: Close",pad,y+em*2.6f+gap*2,c.w-2*pad,.78f);
+        hint(first_line,kb?"Down":"D-pad Down","Control playlist",.94f);
+        label(button,"Release wheel: Close",pad,third_line,c.w-2*pad,.78f);
     }
     if(source_hint && !s.playlist_focused && !s.playlist_loading){
-        std::string keys=source->buttons;
-        if(!source->keyboard.empty())keys+=(keys.empty()?"":" / ")+source->keyboard;
-        label(button,keys+": Next source",pad,y+em*1.6f+gap,c.w-2*pad,.78f);
+        hint(second_line,kb?source->keyboard:source->buttons,"Next source",.78f);
     }
     return c;
 }

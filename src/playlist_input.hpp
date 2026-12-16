@@ -6,6 +6,20 @@
 
 namespace fm {
 
+// Prefer the actual wheel opener or a fresh navigation press, not mere pad
+// presence (keyboard mappers may expose a virtual XInput controller).
+struct PlaylistPromptInput {
+    unsigned prev_keys=0, prev_pad=0, pending_mirror=0;
+    bool keyboard=false;
+    void update(unsigned keys,unsigned pad,bool has_pad) {
+        const unsigned ke=keys & ~prev_keys, pe=pad & ~prev_pad;
+        if(!has_pad || ke) keyboard=true;
+        else if(pe & ~pending_mirror) keyboard=false;
+        pending_mirror=ke & ~pe;
+        prev_keys=keys; prev_pad=pad;
+    }
+};
+
 // One cursor per open Custom wheel. Entry, focus regain and queue revision
 // changes sample held buttons without replaying them as a new press.
 struct PlaylistNavigation {

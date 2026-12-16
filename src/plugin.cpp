@@ -1952,13 +1952,25 @@ void VISE_CALL on_tick(void*, double dt)
     bindings.update(GetTickCount64());
     auto& openers=bindings.keys;
     unsigned playlist_keys=0;
+    static fm::PlaylistPromptInput playlist_prompts;
     using PF=fm::PlaylistFocus;
     if(g_cfg.playlist_mode || playlist_focus.active || playlist_focus.capturing() || playlist_focus.rearm) {
-        auto key=[&](int vk,WORD pad) { return (g_pad_now&pad) || (GetAsyncKeyState(vk)&0x8000); };
-        if(key(VK_UP,XINPUT_GAMEPAD_DPAD_UP))playlist_keys|=PF::up;
-        if(key(VK_DOWN,XINPUT_GAMEPAD_DPAD_DOWN))playlist_keys|=PF::down;
-        if(key(VK_RETURN,XINPUT_GAMEPAD_A))playlist_keys|=PF::accept;
-        if(key(VK_ESCAPE,XINPUT_GAMEPAD_B))playlist_keys|=PF::cancel;
+        unsigned keys=0,pad=0;
+        auto sample=[&](int vk,WORD button,unsigned bit) {
+            if(GetAsyncKeyState(vk)&0x8000)keys|=bit;
+            if(g_pad_now&button)pad|=bit;
+        };
+        sample(VK_UP,XINPUT_GAMEPAD_DPAD_UP,PF::up);
+        sample(VK_DOWN,XINPUT_GAMEPAD_DPAD_DOWN,PF::down);
+        sample(VK_RETURN,XINPUT_GAMEPAD_A,PF::accept);
+        sample(VK_ESCAPE,XINPUT_GAMEPAD_B,PF::cancel);
+        playlist_keys=keys|pad;
+        constexpr unsigned opener=32;
+        if(std::any_of(openers.arrows.begin(),openers.arrows.end(),WheelKeys::down) ||
+           std::any_of(openers.radio.begin(),openers.radio.end(),WheelKeys::down) ||
+           std::any_of(openers.toggles.begin(),openers.toggles.end(),WheelKeys::down))keys|=opener;
+        if(g_pad_now&XINPUT_GAMEPAD_DPAD_LEFT)pad|=opener;
+        if(safe_input)playlist_prompts.update(keys,pad,g_pad_sony || g_pad_xinput);
         const WORD plain=XINPUT_GAMEPAD_DPAD_LEFT|XINPUT_GAMEPAD_DPAD_UP|
             XINPUT_GAMEPAD_DPAD_DOWN|XINPUT_GAMEPAD_A|XINPUT_GAMEPAD_B;
         if((g_pad_now & ~plain) || (GetAsyncKeyState(VK_CONTROL)&0x8000) ||
@@ -2550,6 +2562,7 @@ void VISE_CALL on_tick(void*, double dt)
             o.playlist_selected = playlist_focus.nav.selected;
             o.playlist_focused = playlist_focus.focused;
             o.playlist_loading = playlist_loading;
+            o.playlist_keyboard = playlist_prompts.keyboard;
         }
         if(session.visible)o.wheel_fade=session.fade;
         o.show = show;

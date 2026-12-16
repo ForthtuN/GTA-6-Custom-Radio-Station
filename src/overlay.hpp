@@ -151,6 +151,7 @@ struct OverlayState {
     bool playlist_open=false;
     bool playlist_focused=false;
     bool playlist_loading=false;
+    bool playlist_keyboard=false; // exactly one prompt family per playlist
 };
 
 // The game's main window (null if not found).
