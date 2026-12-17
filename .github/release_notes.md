@@ -1,5 +1,33 @@
 GTA6 Custom Radio adds your own **Custom** station to GTA VI's radio wheel (PC, game version 1.0.2.1, VISE).
-Play your own music (MP3, FLAC, WAV, OGG, MP4 / M4A / AAC, WMA), YouTube / YouTube Music playlists, your Plex server, Spotify, Apple Music or TIDAL on it.
+Play your own music (MP3, FLAC, WAV, OGG, MP4 / M4A / AAC, WMA), YouTube / YouTube Music playlists, SoundCloud links, your Plex server, Spotify, Apple Music or TIDAL on it.
+
+### New in 1.9.0
+
+**Built for VISE 0.6**
+
+- **Settings save again on VISE 0.6.** VISE 0.6 stops running mods while the pause menu is open, so changes made in **Pause → Custom Radio Settings** were thrown away and some settings couldn't be selected. The settings page now keeps working while the game is paused. Fixes issue #70 (settings not saving), reported by 123vrt, and issue #64 (can't turn off Spotify), reported by FumikoAki.
+- **Rename your station with a controller.** **Station name** now has the same **Character** picker as the number settings: choose a character, then **Insert character**. Typing on the keyboard and **Paste name** still work.
+- Built with the VISE 0.6.2 SDK. Still runs on VISE 0.4.0 and newer. The installer installs the latest VISE for new setups.
+
+**New**
+
+- **Synced lyrics** (thanks to seangit78, PR #74). Turn on **Appearance → Show lyrics** to see the line being sung at the bottom of the screen, for every source on Custom. Lyrics come from LRCLIB. It's off by default. Position, size and colours can be changed in `radio.ini`.
+- **SoundCloud links.** Add a SoundCloud track, set or artist page the same way as a YouTube link (**Sources → YouTube Links → Add copied link**, or in `youtube.txt`). Songs are played and saved like YouTube songs. Issue #52, requested by Based666.
+- **Spotifast** works as the Spotify source. Issue #65, requested by willbasic.
+- **Spotify and TIDAL from the Microsoft Store** are found now. They were hidden as "not installed". Fixes issue #62, reported by nopr0bl3m.
+- **SHADDER** runner support in the installer. Issue #61, requested by ruanzera1.
+- **Repeat has its own button in the controls presets** (thanks to FallenShoe01, PR #69). The Xbox, DualSense and Automatic presets repeat on a held **X / Square** on the radio wheel, and the Keyboard preset on **[**, so repeat no longer shares R3 with play / pause. The Custom preset keeps your own bindings.
+- **Linux / Proton** (thanks to MathGus): no more crash at startup and readable HUD text (PR #71), and Spotify on Linux through a small helper program (PR #73, see `linux-bridge\README.txt`).
+
+**Fixes**
+
+- **Custom only plays for radios that are really on Custom** (thanks to MathGus, PR #72). Cars and places with Custom turned off in the world no longer play your music. Fixes issue #53, reported by poobguy7.
+- **Music jumping ahead after a short cut.** When the game switches Custom's song, your music now carries on from where it was. Should help issue #30 (music cuts out momentarily), reported by CladInShadows99.
+
+**Updating:** Close the game and run this release's installer. Choose **[1] Install / Update**. If you already have **VISE 0.4.0, 0.5.x or 0.6.x**, choose **[2] Custom Radio only** at the VISE prompt. Your music, settings and links stay in place; the new settings are added to `radio.ini` with their defaults. [Installation guide](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/blob/v1.9.0/README.md#install-or-update)
+
+<details>
+<summary>Previous release (1.8.0)</summary>
 
 ### New in 1.8.0
 
@@ -50,6 +78,8 @@ Play your own music (MP3, FLAC, WAV, OGG, MP4 / M4A / AAC, WMA), YouTube / YouTu
 - **Linux / Proton:** the game counts as focused under Wine, and the plugin now builds with GCC / Clang toolchains for Wine (thanks to Tyaaa-aa, PR #38 and PR #39). Part of issue #33.
 
 **Updating:** Close the game and run this release's installer. Choose **[1] Install / Update**. If you already have **VISE 0.4.0 or 0.5.x**, choose **[2] Custom Radio only** at the VISE prompt. Your music, settings and links stay in place; the new settings are added to `radio.ini` with their defaults. [Installation guide](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/blob/v1.8.0/README.md#install-or-update)
+
+</details>
 
 <details>
 <summary>Previous release (1.7.3)</summary>

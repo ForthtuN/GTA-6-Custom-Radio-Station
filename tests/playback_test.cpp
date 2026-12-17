@@ -507,7 +507,7 @@ bool preload_respects_foreground(const fs::path& root) {
     constexpr char seed[] = "SeedVid0001";
     constexpr char current[] = "NowVid00001";
     constexpr char background[] = "BulkVid0001";
-    constexpr char next[] = "NextVid0001";
+    constexpr char next[] = "sc-123456789012";
     fake_youtube::Fixture tools;
     CHECK(tools.start(root, seed));
     std::ofstream(tools.tools / fake_youtube::finish_flag(L"SeedVid0001")).put('x');
@@ -523,10 +523,12 @@ bool preload_respects_foreground(const fs::path& root) {
     fake_youtube::H parent, child;
     CHECK(tools.active_tree(background, parent, child));
     fm::yt_prefetch({next}, true);
-    CHECK(fake_youtube::until([&] { return tools.cache_pid(L"NextVid0001") && tools.grandchild_pid(L"NextVid0001"); }));
+    CHECK(fake_youtube::until([&] { return tools.cache_pid(L"sc-123456789012") && tools.grandchild_pid(L"sc-123456789012"); }));
     CHECK(WaitForSingleObject(parent.h, 0) == WAIT_OBJECT_0);
     CHECK(WaitForSingleObject(child.h, 250) == WAIT_OBJECT_0);
     CHECK(!tools.cache_pid(L"NowVid00001"));
+    std::ofstream(tools.tools / fake_youtube::finish_flag(L"sc-123456789012")).put('x');
+    CHECK(fake_youtube::until([&] { return !fm::yt_cache_active(next) && fm::yt_cached(next, cached); }));
     fm::yt_set_preload(0, 3, 500);
     fm::yt_release_playback(current, false);
     return true;
@@ -902,6 +904,6 @@ int wmain(int argc, wchar_t** argv) {
     run("active cache completes into local playback", cached_completion(root / L"complete-youtube"));
     run("cached selection coalesces initial seeks and cancellation launches nothing", cached_initial_seek(root / L"initial-seek-youtube"));
     run("cached radio clock reentry restores exact memo with one decoder launch", cached_clock_reentry(root / L"clock-seek-youtube", files));
-    run("bulk preload skips reserved song and yields to priority prefetch", preload_respects_foreground(root / L"bulk-preload"));
+    run("bulk preload yields to priority SoundCloud prefetch and caches its track", preload_respects_foreground(root / L"bulk-preload"));
     return failures ? 1 : 0;
 }

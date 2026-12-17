@@ -206,6 +206,8 @@ bool cache_lookup() {
         return static_cast<bool>(file);
     };
     CHECK(put(L"GoodVideo01.M4A"));
+    CHECK(put(L"sc-123456789012.m4a"));
+    CHECK(put(L"sc-234567890123.m4a.part"));
     CHECK(put(L"CaseVideo01.webm"));
     CHECK(put(L"PartVideo01.m4a.part"));
     CHECK(put(L"PartVideo01.fragment.m4a"));
@@ -221,6 +223,10 @@ bool cache_lookup() {
     std::wstring path;
     CHECK(fm::yt_cached("GoodVideo01", path) && fs::path(path).filename() == L"GoodVideo01.M4A");
     CHECK(fm::yt_cached("CaseVideo01", path));
+    CHECK(fm::yt_cached("sc-123456789012", path) && fs::path(path).filename() == L"sc-123456789012.m4a");
+    CHECK(!fm::yt_cached("sc-234567890123", path));
+    CHECK(!fm::yt_cached("sc-12345678901*", path));
+    CHECK(fm::yt_page_url("sc-123456789012") == "https://api.soundcloud.com/tracks/123456789012");
     CHECK(!fm::yt_cached("caseVideo01", path));
     CHECK(!fm::yt_cached("GoodVideo0*", path));
     CHECK(!fm::yt_cached("GoodVideo0?", path));

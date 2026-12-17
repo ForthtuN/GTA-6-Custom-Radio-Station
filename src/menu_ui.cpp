@@ -425,7 +425,7 @@ Menu::Rows Menu::rows() const {
         r.push_back({std::move(l), std::move(id), std::move(value), restart, std::move(pad)});
     };
     if (page == 2) {
-        add("Add copied YouTube link", "add");
+        add("Add copied YouTube / SoundCloud link", "add");
         for (auto &l : act.links())
             add(l.second,l.first,act.link_status ? act.link_status(l.first) : "");
     }

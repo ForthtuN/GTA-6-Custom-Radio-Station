@@ -50,6 +50,8 @@ inline DWORD read_pid(const fs::path& path) {
 inline std::wstring argument_video_id(int argc, wchar_t** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
+        constexpr wchar_t prefix[] = L"https://api.soundcloud.com/tracks/";
+        if (arg.rfind(prefix, 0) == 0) return L"sc-" + arg.substr(std::size(prefix)-1);
         const auto at = arg.find(L"watch?v=");
         if (at != std::wstring::npos && at + 8 + 11 <= arg.size())
             return arg.substr(at + 8, 11);

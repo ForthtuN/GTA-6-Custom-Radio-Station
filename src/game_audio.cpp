@@ -171,6 +171,12 @@ std::vector<float> g_ring(kRing * 2);
 uint64_t g_written = 0;            // frames written so far
 uint64_t g_flush_at = 0;           // frame where the newest song / skip starts
 std::atomic<unsigned long long> g_quiet_until{0};   // a skip / source change: its short gap isn't noted
+// Where the game last read your music, and when (issue #30). Every few minutes the game ends the Back
+// Country song Custom plays in and starts another, in a new stream: that stream carries on from here
+// instead of jumping ahead, and the player holds still while no stream reads (see game_feed_hand_depth).
+uint64_t g_hand_cursor = 0;
+unsigned long long g_hand_ms = 0;
+constexpr unsigned long long kHandKeepMs = 10000;   // a gap this long or longer: the music had moved on
 unsigned g_in_rate = 0;
 double g_in_pos = 1.0;             // resampler read position in g_work
 std::vector<float> g_work;         // last 3 input frames, then the new ones (stereo)
@@ -274,9 +280,20 @@ void fill(Stream& s, float* out, uint32_t frames, uint32_t ch)
         const uint64_t lead = g_live.load() ? kLeadLive : kLead;
         const uint64_t refill_lead = (std::max)(lead, s.recovery_lead);
         if (!s.cursor_set || s.cursor > w) {
-            s.cursor = w > lead ? w - lead : 0;
+            const unsigned long long now = GetTickCount64();
+            const unsigned long long gap = g_hand_ms ? now - g_hand_ms : ~0ull;
+            const bool carry = !g_live.load() && gap < kHandKeepMs && g_hand_cursor >= g_flush_at && g_hand_cursor <= w && w - g_hand_cursor <= kTooOld;
+            s.cursor = carry ? g_hand_cursor : (w > lead ? w - lead : 0);
             s.cursor_set = true;
             s.refill = false;
+            // A new stream takes over from one that stopped (not a second radio playing alongside).
+            if (g_log && g_custom_playing.load() && gap >= 60 && gap != ~0ull) {
+                static int s_notes = 200;
+                if (s_notes-- > 0)
+                    g_log(carry ? "game-sound: the game switched Custom's song after a %llu ms gap; your music carries on"
+                                : "game-sound: the game switched Custom's song after a %llu ms gap; your music had moved on",
+                          gap);
+            }
         } else if (w - s.cursor > kTooOld) {
             // A recovery target may equal kTooOld. Do not jump to normal lead
             // when a producer batch crosses that target. Retain the requested
@@ -294,6 +311,7 @@ void fill(Stream& s, float* out, uint32_t frames, uint32_t ch)
             if (ch == 2) { tmp[i * 2] = g_ring[k]; tmp[i * 2 + 1] = g_ring[k + 1]; }
             else tmp[i] = 0.5f * (g_ring[k] + g_ring[k + 1]);
         }
+        if (i > 0 && !g_live.load()) { g_hand_cursor = s.cursor; g_hand_ms = GetTickCount64(); }
         // The music ran out while Custom plays (the player fell behind): note gaps you'd hear.
         const bool intentional_gap = s.awaiting_flush_pcm && GetTickCount64() < g_quiet_until.load();
         if (i || !intentional_gap) s.awaiting_flush_pcm = false;
@@ -345,11 +363,14 @@ void analyse(Stream& s, uint64_t skey, const uint8_t* c, uint32_t frames, uint32
             if (const uint32_t item = index_find((uint64_t)s.prev_crc << 32 | crc); item >= 1 && item <= kItems) {
                 // A stream plays one recording from start to end: once it is Custom's song, it stays so.
                 // When a real station plays the same song too, the first stream found is Custom's.
+                // Custom's songs come only from Back Country: another station's song of about the same length
+                // (EOO, 204.32 s, against PICKUP_MAN, 204.38 s) is not Custom's, however close the lengths are.
                 bool custom;
-                const int m = is_custom_song(kCatalog[item - 1].seconds);
+                const int m = kCatalog[item - 1].station == kCustomSource ? is_custom_song(kCatalog[item - 1].seconds) : 0;
                 if (s.custom && s.item == item) custom = true;
                 else if (m == 2) {
-                    custom = true;
+                    // Back Country plays the same song right now: it can only be Custom's with Custom tuned.
+                    custom = g_custom_playing.load();
                     for (const auto& kv : g_streams)
                         if (&kv.second != &s && kv.second.custom && kv.second.item == item) { custom = false; break; }
                 } else custom = m == 1;
@@ -713,6 +734,7 @@ void game_audio_uninstall()
         ++g_hook_epoch;
         g_streams.clear();
         g_pending.clear();
+        { std::lock_guard<std::mutex> ring(g_ring_mu); g_hand_ms = 0; g_hand_cursor = 0; }
         if (g_match_file) { std::fclose(g_match_file); g_match_file = nullptr; }
     }
     if (g_slot) {
@@ -829,6 +851,7 @@ void game_feed_set_live(bool on)
     if (g_live.exchange(on) == on) return;
     // Switched between a live source and the others: streams take their place again at the new lead.
     std::lock_guard<std::mutex> lk(g_st_mu);
+    { std::lock_guard<std::mutex> ring(g_ring_mu); g_hand_ms = 0; g_hand_cursor = g_flush_at; }
     for (auto& kv : g_streams) reset_playback(kv.second);
 }
 
@@ -839,6 +862,7 @@ void game_feed_flush()
     std::lock_guard<std::mutex> producer(g_producer_mu);
     std::lock_guard<std::mutex> lk(g_ring_mu);
     g_flush_at = g_written;
+    g_hand_cursor = g_flush_at; g_hand_ms = 0;
     for (auto& kv : g_streams) {
         auto& s = kv.second;
         const bool had_cursor = s.cursor_set;
@@ -873,6 +897,14 @@ long long game_feed_needed()
         needed = (std::max)(needed, (std::max)(0LL, target - d));
     }
     return needed;
+}
+
+long long game_feed_hand_depth()
+{
+    std::lock_guard<std::mutex> rl(g_ring_mu);
+    if (g_live.load() || !g_hand_ms || GetTickCount64() - g_hand_ms >= kHandKeepMs || g_hand_cursor > g_written || g_written - g_hand_cursor > kTooOld) return -1;
+    const uint64_t from = g_hand_cursor < g_flush_at ? g_flush_at : g_hand_cursor;
+    return g_written > from ? (long long)(g_written - from) : 0;
 }
 
 bool game_audio_custom_heard(unsigned ms)

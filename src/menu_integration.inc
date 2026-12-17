@@ -210,13 +210,13 @@ static void menu_youtube_changed() {
 std::string add_youtube_link_from_menu(const std::string &copied) {
     const auto url = fm::menu::link_url(copied);
     if (url.size()>2048 || fm::menu::youtube_identity(url).empty())
-        return "Copy a YouTube or YouTube Music video or playlist link first.";
+        return "Copy a YouTube, YouTube Music or SoundCloud link first.";
     const auto path = menu_youtube_file();
     std::string before, err;
     if (!fm::menu::read_file(path, before))
         return "Could not load your YouTube links.";
     if (fm::menu::without_link(before, url) != before)
-        return "That YouTube link is already saved.";
+        return "That link is already saved.";
     if (!g_yt_station.count(youtube_key(url)) && !can_add_nonlocal_source())
         return "Source limit reached.\n\nRemove an unused source, restart the game and add the link again.";
     const char *eol = before.find('\n') == before.npos || before.find("\r\n") != before.npos ? "\r\n" : "\n";

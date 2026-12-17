@@ -260,7 +260,7 @@ struct YtSource : Source {
     {
         if (background || is_page || cache_failed) return false;
         cache_failed = true;
-        const std::string page = "https://www.youtube.com/watch?v=" + id;
+        const std::string page = yt_page_url(id);
         if (!proc.start(page, (double)at / rate, true, background)) return false;
         input = page;
         is_page = true;
@@ -334,7 +334,7 @@ struct YtSource : Source {
                 input = narrow(cached);
                 is_page = false;
             } else {   // the download stopped (or takes too long): stream it instead
-                input = "https://www.youtube.com/watch?v=" + id;
+                input = yt_page_url(id);
                 is_page = true;
             }
             if (cancelled && cancelled()) return {0, PcmReadStatus::cancelled};
@@ -396,7 +396,7 @@ std::unique_ptr<Source> open_plex(const YtTrack& t, const std::function<bool()>&
 
 std::unique_ptr<Source> open_youtube(const YtTrack& t)
 {
-    auto s=std::make_unique<YtSource>(t.id,"https://www.youtube.com/watch?v="+t.id,true,t.duration);
+    auto s=std::make_unique<YtSource>(t.id,yt_page_url(t.id),true,t.duration);
     if (!s->ok) return nullptr;
     s->song = t.title;
     s->artist = t.artist;
@@ -1681,6 +1681,11 @@ void RadioEngine::worker()
             if (needed >= 0) {
                 pace_clock = 0;
                 if (needed == 0) { Sleep(5); continue; }
+            } else if (const long long held = game_feed_hand_depth(); held >= 0) {
+                // The game read Custom moments ago and is switching to its next song (a new stream): hold
+                // here, so the new stream carries on where the last one stopped (issue #30).
+                pace_clock = 0;
+                if (held >= 48000LL * 7 / 10) { Sleep(5); continue; }
             } else {
                 // No stream of the game reads Custom right now: keep time like a radio playing on.
                 const unsigned long long now = GetTickCount64();

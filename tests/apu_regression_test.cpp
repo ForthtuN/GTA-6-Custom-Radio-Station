@@ -232,6 +232,7 @@ void reset_feed() {
     std::lock_guard<std::mutex> ring(g_ring_mu);
     std::fill(g_ring.begin(), g_ring.end(), 0.0f);
     g_written = g_flush_at = 0;
+    g_hand_cursor = 0; g_hand_ms = 0;
     g_in_rate = 0;
     g_in_pos = 1.0;
     g_feed_limiter.reset();
@@ -418,6 +419,33 @@ bool adaptive_refill_recovery() {
     g_custom_playing = false;
     return true;
 }
+bool handoff_preserves_position() {
+    Fixture f;
+    reset_feed();
+    game_feed_set_live(false);
+    g_custom_playing = true;
+    Audio out{};
+    Stream old{}, next{};
+    g_written = kLead + 100;
+    fill(old, out.data(), 4, 2);
+    const auto cursor = old.cursor;
+    CHECK(cursor == 104 && g_hand_cursor == cursor);
+    g_written += kLead;
+    CHECK(game_feed_hand_depth() == static_cast<long long>(g_written - cursor));
+    fill(next, out.data(), 4, 2);
+    CHECK(next.cursor == cursor + 4);
+    game_feed_flush();
+    CHECK(game_feed_hand_depth() == -1);
+    Stream after_skip{};
+    g_written += kLead + 16;
+    fill(after_skip, out.data(), 4, 2);
+    CHECK(after_skip.cursor == g_flush_at + 20);
+    game_feed_set_live(true);
+    CHECK(game_feed_hand_depth() == -1);
+    game_feed_set_live(false);
+    g_custom_playing = false;
+    return true;
+}
 bool flush_during_refill() {
     Fixture f;
     reset_feed();
@@ -548,6 +576,7 @@ int main() {
     run("limiter telemetry aggregates excursions across reporting window", limiter_telemetry_window());
     run("zero-output producer avoids reader lock", no_output_avoids_reader_lock());
     run("adaptive underrun refill, bounded growth and stable decay", adaptive_refill_recovery());
+    run("native song handoff keeps the exact cursor; seek and live reset it", handoff_preserves_position());
     run("flush resets stream recovery without losing classification", flush_during_refill());
     run("max recovery overshoot retains cushion", max_recovery_overshoot());
     run("flush discards interpolation history but preserves gain", flush_discards_resampler_history());

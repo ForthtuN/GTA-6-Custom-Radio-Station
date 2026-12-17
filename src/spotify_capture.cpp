@@ -6,6 +6,7 @@
 #include "spotify.hpp"
 
 #include "game_audio.hpp"
+#include "linux_bridge.hpp"
 
 #include <windows.h>
 #include <mmdeviceapi.h>
@@ -18,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -50,7 +52,7 @@ bool is_target_exe(int target, const wchar_t* exe)
     if (target == 2) return apple_is_capture_exe(exe);
     // TIDAL.exe is the app; its sound plays in the child TIDALPlayer.exe (inside the same tree).
     if (target == 3) return !_wcsicmp(exe, L"TIDAL.exe") || !_wcsicmp(exe, L"TIDALPlayer.exe");
-    return !_wcsicmp(exe, L"Spotify.exe");
+    return !_wcsicmp(exe, L"Spotify.exe") || !_wcsicmp(exe, L"spotifast.exe");   // Spotifast plays in itself (#65)
 }
 
 struct Activation
@@ -210,8 +212,78 @@ BOOL CALLBACK find_window(HWND w, LPARAM out)
     return FALSE;
 }
 
+// Spotify's sound, brought to a normal music level. Spotify's own volume slider and its loudness
+// evening-out make it much quieter than music files: its level is measured over the last few seconds
+// and corrected slowly (no pumping), between -6 and +24 dB.
+struct AutoLevel {
+    double lvl_ms = -1.0;   // recent loudness (mean square), -1 = not measured yet
+    double agc = 4.0;       // gain towards a normal music level (starts at +12 dB)
+    void apply(const float* f, size_t frames, int16_t* out)
+    {
+        const size_t n = frames * 2;
+        double sum = 0;
+        for (size_t i = 0; i < n; ++i) sum += (double)f[i] * f[i];
+        const double ms = sum / (double)n;
+        if (ms > 1e-6) {    // not a quiet gap
+            const double a = std::min(1.0, frames / (48000.0 * 4.0));
+            lvl_ms = lvl_ms < 0 ? ms : lvl_ms + (ms - lvl_ms) * a;
+            const double want = std::clamp(kTargetRms / std::sqrt(lvl_ms), 0.5, 16.0);
+            agc += (want - agc) * std::min(1.0, frames / (48000.0 * 1.5));
+        }
+        const float k = (float)agc * g_boost.load();
+        for (size_t i = 0; i < n; ++i) {
+            // Soft limiter: unchanged up to 0.8, then eased towards full scale (no harsh clipping).
+            float x = std::isfinite(f[i]) ? f[i] * k : 0.f;
+            const float a = std::fabs(x);
+            if (a > 0.8f) x = std::copysign(0.8f + 0.2f * std::tanh((a - 0.8f) / 0.2f), x);
+            out[i] = (int16_t)std::lround(x * 32767.f);
+        }
+    }
+};
+
+// Under Wine: the Linux bridge records Spotify from PipeWire into a shared ring; read it at its pace.
+void run_linux_bridge()
+{
+    BridgeFile file;
+    auto* s = static_cast<BridgeSound*>(file.open(L"sound.bin", sizeof(BridgeSound)));
+    if (!s) {
+        g_failed[1] = true;
+        if (g_log) g_log("spotify: couldn't open the sound file shared with the Linux bridge (%lu)", GetLastError());
+        return;
+    }
+    AutoLevel level;
+    std::vector<float> in(4800 * 2);
+    std::vector<int16_t> pcm(4800 * 2);
+    uint64_t read = 0;
+    uint32_t beat = s->beat;
+    ULONGLONG beat_at = 0;
+    bool on = false, told = false;
+    while (g_run.load()) {
+        Sleep(5);
+        const ULONGLONG now = GetTickCount64();
+        if (s->beat != beat) { beat = s->beat; beat_at = now; }
+        const bool here = s->magic == kBridgeMagic && s->frames == kBridgeFrames && beat_at && now - beat_at < kBridgeStaleMs;
+        g_ok[1] = here;
+        if (!g_on.load() || !here) { on = false; continue; }
+        const uint64_t end = s->written;
+        MemoryBarrier();
+        // Start with the newest sound; the same after falling too far behind to trust the ring.
+        if (!on || end < read || end - read > kBridgeFrames / 2) { read = end; on = true; }
+        if (!told && end != read && g_log) { told = true; g_log("spotify: Spotify's sound goes through the game (from the Linux bridge)"); }
+        while (read < end) {
+            const size_t at = (size_t)(read % kBridgeFrames);
+            const size_t n = std::min({(size_t)(end - read), (size_t)kBridgeFrames - at, in.size() / 2});
+            memcpy(in.data(), s->ring + at * 2, n * 2 * sizeof(float));
+            level.apply(in.data(), n, pcm.data());
+            game_feed_push(pcm.data(), n, 48000, g_gain.load());
+            read += n;
+        }
+    }
+}
+
 void run()
 {
+    if (under_wine()) { run_linux_bridge(); return; }
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     ComPtr<IAudioClient> client;
     ComPtr<IAudioCaptureClient> cap;

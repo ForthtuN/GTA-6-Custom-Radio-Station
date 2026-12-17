@@ -337,11 +337,12 @@ int wmain(int argc, wchar_t **argv) {
                 xbox.pad_wheel_vol_up==XINPUT_GAMEPAD_Y && xbox.pad_wheel_vol_down==XINPUT_GAMEPAD_B &&
                 !xbox.pad_wheel_source && xbox.pad_wheel_pause==XINPUT_GAMEPAD_RIGHT_THUMB &&
                 xbox.pad_wheel_hold_next_source==XINPUT_GAMEPAD_START &&
-                xbox.pad_wheel_hold_prev_source==XINPUT_GAMEPAD_BACK);
+                xbox.pad_wheel_hold_prev_source==XINPUT_GAMEPAD_BACK &&
+                xbox.pad_wheel_hold_repeat==XINPUT_GAMEPAD_X && !xbox.key_repeat);
         REQUIRE(xbox.pause_hold_seconds==2.0f && xbox.source_hold_seconds==4.0f);
         const auto timed=parse_config("controls_preset=dualsense\npause_hold_seconds=1.5\nsource_hold_seconds=60\n");
         REQUIRE(timed.pause_hold_seconds==1.5f && timed.source_hold_seconds==10.0f &&
-                timed.pad_wheel_pause==XINPUT_GAMEPAD_RIGHT_THUMB);
+                timed.pad_wheel_pause==XINPUT_GAMEPAD_RIGHT_THUMB && timed.pad_wheel_hold_repeat==XINPUT_GAMEPAD_X);
         REQUIRE(!Config{}.pad_wheel_pause && !Config{}.pad_wheel_hold_next_source && !Config{}.pad_wheel_hold_prev_source);
         REQUIRE(!xbox.key_pause && !xbox.pad_pause && !xbox.key_vol_up && !xbox.key_next && !xbox.key_scrub_fwd);
         // The preset wins wherever its line is, and the last controls_preset line wins.
@@ -353,7 +354,7 @@ int wmain(int argc, wchar_t **argv) {
         REQUIRE(keys.key_pause=='P' && keys.key_next_track==VK_OEM_PLUS && keys.key_prev_track==VK_OEM_MINUS &&
                 keys.key_vol_up=='0' && keys.key_vol_down=='9' && keys.key_next==VK_OEM_PERIOD &&
                 keys.key_prev==VK_OEM_COMMA && keys.key_scrub_fwd=='O' && keys.key_scrub_back=='U' &&
-                !keys.key_toggle && !keys.key_shuffle);
+                keys.key_repeat==VK_OEM_4 && !keys.pad_wheel_hold_repeat && !keys.key_toggle && !keys.key_shuffle);
         // Shuffle and Custom on/off keep their own lines under a preset.
         const auto kept=parse_config("controls_preset=keyboard\nkey_shuffle=M\npad_toggle=LB+Y\nkey_toggle=B\n");
         REQUIRE(kept.key_shuffle=='M' && kept.key_toggle=='B' &&
@@ -364,7 +365,8 @@ int wmain(int argc, wchar_t **argv) {
         REQUIRE(both.pad_wheel_next_track==xbox.pad_wheel_next_track && both.pad_wheel_pause==xbox.pad_wheel_pause &&
                 both.pad_wheel_hold_prev_source==xbox.pad_wheel_hold_prev_source && both.pad_wheel_vol_up==xbox.pad_wheel_vol_up &&
                 both.key_next_track==keys.key_next_track && both.key_pause==keys.key_pause &&
-                both.key_scrub_fwd==keys.key_scrub_fwd && !both.pad_pause && !both.key_toggle);
+                both.key_scrub_fwd==keys.key_scrub_fwd && both.key_repeat==keys.key_repeat &&
+                both.pad_wheel_hold_repeat==xbox.pad_wheel_hold_repeat && !both.pad_pause && !both.key_toggle);
         REQUIRE(both.controls_device==3 && keys.controls_device==1 && xbox.controls_device==2 &&
                 timed.controls_device==2 && Config{}.controls_device==0);
         for(const char* kept:{"controls_preset=custom\n","controls_preset=\n","controls_preset=steamdeck\n",""}){

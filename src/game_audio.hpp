@@ -44,6 +44,9 @@ void game_feed_flush();
 // Maximum deficit in 48 kHz frames across active Custom streams, relative to their
 // individual refill targets; 0 means enough PCM, -1 means no active reader.
 long long game_feed_needed();
+// Music buffered past where the game last read it, while that was under 10 s ago; -1 otherwise. Between
+// two of the game's streams (it switched Custom's song) the player holds at this, so nothing is skipped.
+long long game_feed_hand_depth();
 // The feed is a live source (Spotify recorded as it plays): the game reads it further behind.
 void game_feed_set_live(bool on);
 // Custom is heard right now (your car on Custom, or a speaker near you): its DJ voice is silenced.

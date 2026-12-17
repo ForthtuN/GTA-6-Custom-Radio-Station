@@ -155,6 +155,17 @@ struct OverlayState {
     bool playlist_loading=false;
     float playlist_hold_progress=0.f;
     bool playlist_keyboard=false; // exactly one prompt family per playlist
+    // Lyrics: the current line, one line, bottom-centre by default (fractions of the window).
+    bool   lyric_show = false;
+    std::string lyric_text;
+    bool   lyric_note = true;      // music note before the line
+    float  lyric_x = 0.5f, lyric_y = 0.94f, lyric_size = 0.021f;
+    uint8_t lyric_color[4] = {255, 217, 160, 255};
+    uint8_t lyric_bg[4] = {0, 0, 0, 0};
+    bool   lyric_shadow = true;
+    bool   lyric_italic = true;
+    int    lyric_weight = 400;
+    std::string lyric_font;       // empty = Segoe UI (Latin) / Microsoft YaHei UI (other scripts)
 };
 
 // The game's main window (null if not found).
@@ -162,6 +173,9 @@ void* overlay_game_window();
 void overlay_start(LogFn log);
 // VISE 0.5+ ("overlay_draw"): draw the HUD through VISE's own overlay from a HUD callback.
 void overlay_bind_vise_hud(const vise_host_api_v1* host);
+// Called once per game frame from the overlay (VISE's HUD draw and the swap chain), on the render thread.
+// It still runs while the game is paused, when VISE 0.6 runs no script ticks (issue #70).
+void overlay_set_frame_hook(void (*hook)());
 void overlay_unbind_vise_hud();
 void overlay_stop();
 void overlay_update(const OverlayState& s);

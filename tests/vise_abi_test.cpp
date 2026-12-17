@@ -1,13 +1,15 @@
 // Exercise the actual packaged ASI, not a copy of the plugin's version check.
 #include <windows.h>
 #include <vise.h>
+#include <cstddef>
 #include <cstdio>
 #include "../src/menu_vise_pause.hpp"
 
-// The release must still load on the Windows x64 VISE 0.4.0 runner. Do not
-// silently move the test's host ABI when the development SDK changes.
-static_assert(VISE_ABI_MAJOR == 1 && VISE_ABI_MINOR == 1 && sizeof(vise_host_api_v1) == 88,
-              "Check the stable VISE runner before changing the release SDK");
+// The release is built with the newest VISE SDK but must still load on the Windows x64 VISE 0.4.0
+// runner, whose host table (ABI 1.1) is the first 88 bytes of today's.
+constexpr uint32_t kAbi11Size = 88;
+static_assert(VISE_ABI_MAJOR == 1 && offsetof(vise_host_api_v1, is_menu_open) == kAbi11Size,
+              "Check the VISE 0.4.0 host table before changing the release SDK");
 
 int wmain(int argc, wchar_t** argv)
 {
@@ -26,7 +28,7 @@ int wmain(int argc, wchar_t** argv)
     // The entry point validates the host before fill_info. A null info pointer
     // stops there, before any game calls, file creation or background threads.
     vise_host_api_v1 host{};
-    host.size = sizeof(host);
+    host.size = kAbi11Size;   // a VISE 0.4.0 host: only the ABI 1.1 table
     host.abi_major = 1;
     host.abi_minor = 0;
     if (init(&host, nullptr) != VISE_ERR_ABI_MISMATCH) {

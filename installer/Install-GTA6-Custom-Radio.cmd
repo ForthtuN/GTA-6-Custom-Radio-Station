@@ -51,10 +51,19 @@ $VISE_ASSET_RE = '^VISE-Runner-Bundle-.*-windows-x64\.zip$'
 $DATA_NAME     = 'gta6-custom-radio'               # the mod's folder in plugins\
 $VERSION_FILE  = '.installed-version'              # written into the mod's folder by this installer
 
-# Runner executables (VISE's list, plus vodka).
+# Runner executables (VISE's list, plus vodka and SHADDER, issue #61).
 $RUNNER_EXES = @('larp.exe', 'larpslop.exe', 'vesper.exe', 'victory.exe', 'foxhound.exe', 'darner.exe',
-                 'oceandrive.exe', 'vodka.exe')
-$LARP_EXES   = @('larp.exe', 'larpslop.exe', 'vodka.exe')
+                 'oceandrive.exe', 'vodka.exe', 'shadder-v4-engine.exe')
+$LARP_EXES   = @('larp.exe', 'larpslop.exe', 'vodka.exe', 'shadder-v4-engine.exe')   # Larp-based, native mouse and keyboard
+# SHADDER (Larp-dilih based) keeps its runner in engine-v4\shadder-v4-engine.exe; later versions may renumber it.
+$RUNNER_EXE_PATTERNS = @('shadder*engine*.exe')
+
+function Test-RunnerExeName([string]$name) {
+    $n = $name.ToLowerInvariant()
+    if ($RUNNER_EXES -contains $n) { return $true }
+    foreach ($pat in $RUNNER_EXE_PATTERNS) { if ($n -like $pat) { return $true } }
+    return $false
+}
 
 $Interactive = ($env:GTA6CR_NONINTERACTIVE -ne '1')
 $ScriptDir   = ([System.IO.Path]::GetFullPath($env:GTA6CR_SCRIPT_DIR)).TrimEnd('\')
@@ -140,6 +149,13 @@ function Get-RunnerExesInDir([string]$dir) {
     foreach ($exe in $RUNNER_EXES) {
         if (Test-Path -LiteralPath (Join-Path $dir $exe) -PathType Leaf) { $found += $exe }
     }
+    # Renumbered SHADDER engines (patterns); inline so this works on its own too.
+    foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter '*.exe' -File -ErrorAction SilentlyContinue)) {
+        $n = $f.Name.ToLowerInvariant()
+        foreach ($pat in @($RUNNER_EXE_PATTERNS)) {
+            if ($pat -and $found -notcontains $n -and $n -like $pat) { $found += $n }
+        }
+    }
     return ,$found
 }
 
@@ -159,7 +175,9 @@ function Resolve-RunnerDir([string]$raw) {
     if (-not (Test-Path -LiteralPath $p -PathType Container)) { return $null }
     $p = $p.TrimEnd('\')
     if ((Get-RunnerExesInDir $p).Count -gt 0) { return $p }
-    foreach ($sub in @('bin', 'larp\bin', 'runtime\bin', 'target\release', 'target\diag')) {
+    $subs = @('bin', 'larp\bin', 'runtime\bin', 'target\release', 'target\diag')
+    $subs += @(Get-ChildItem -LiteralPath $p -Directory -Filter 'engine-v*' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })   # SHADDER
+    foreach ($sub in $subs) {
         $s = Join-Path $p $sub
         if ((Test-Path -LiteralPath $s -PathType Container) -and (Get-RunnerExesInDir $s).Count -gt 0) {
             Write-Info "Runner found in $sub\ -> using $s"
@@ -179,8 +197,7 @@ function Find-RunnerFolders {
         if (-not $seen.ContainsKey($k)) { $seen[$k] = $true; $list.Add($d.TrimEnd('\')) }
     }
     # 1. Runners that are running right now.
-    foreach ($exe in $RUNNER_EXES) {
-        $name = [System.IO.Path]::GetFileNameWithoutExtension($exe)
+    foreach ($name in @($RUNNER_EXES | ForEach-Object { [System.IO.Path]::GetFileNameWithoutExtension($_) }) + @('shadder*engine*')) {
         foreach ($proc in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
             try { if ($proc.Path) { & $add (Split-Path -Parent $proc.Path) } } catch { }
         }
@@ -201,7 +218,7 @@ function Find-RunnerFolders {
     foreach ($root in $roots) {
         if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
         foreach ($f in @(Get-ChildItem -LiteralPath $root -Filter '*.exe' -File -Recurse -Depth 5 -ErrorAction SilentlyContinue)) {
-            if ($RUNNER_EXES -contains $f.Name.ToLowerInvariant()) { & $add $f.DirectoryName }
+            if (Test-RunnerExeName $f.Name) { & $add $f.DirectoryName }
         }
     }
     return ,$list.ToArray()
@@ -319,9 +336,9 @@ function Select-ViseMode($state, [switch]$SkipVise) {
     if (!$state.Complete) {
         Write-Warn 'No complete VISE install detected. Without a compatible loader the radio will not load.'
     } elseif (!$state.Version) {
-        Write-Warn 'VISE version unknown. It may not work with this build. Tested with VISE 0.4.0 and 0.5.0.'
-    } elseif ($state.Version -notin '0.4.0','0.5.0') {
-        Write-Warn "VISE $($state.Version) may not work with this build. Tested with VISE 0.4.0 and 0.5.0."
+        Write-Warn 'VISE version unknown. It may not work with this build. Tested with VISE 0.4.0, 0.5.0, 0.5.2 and 0.6.2.'
+    } elseif ($state.Version -notin '0.4.0','0.5.0','0.5.2','0.6.2') {
+        Write-Warn "VISE $($state.Version) may not work with this build. Tested with VISE 0.4.0, 0.5.0, 0.5.2 and 0.6.2."
     } else {
         Write-Info "Detected VISE $($state.Version)."
     }
