@@ -63,6 +63,15 @@ struct UiBridge {
     void* push_font; void* pop_font;
     void(__cdecl* measure_text)(void*, const char*, uint32_t, float*, float*);
     void(__cdecl* draw_text_ex)(void*, float, float, const char*, float, float, float, float, uint32_t);
+    // Appended by newer VISE hosts (0.6+): RGBA8 canvases for pictures. Check `size` before calling.
+    uint32_t(__cdecl* create_canvas)(void*, uint32_t, uint32_t);
+    int(__cdecl* update_canvas)(void*, uint32_t, const uint8_t*, size_t, uint32_t);
+    int(__cdecl* draw_canvas)(void*, uint32_t, float, float, float, float, float, float, float, float);
+    void(__cdecl* destroy_canvas)(void*, uint32_t);
+    void(__cdecl* get_viewport_size)(void*, float*, float*);
+    void(__cdecl* push_clip_rect)(void*, float, float, float, float);
+    void(__cdecl* pop_clip_rect)(void*);
+    void(__cdecl* draw_rect_outline)(void*, float, float, float, float, float, float, float, float, float, float);
 };
 using SetBridgeFn = int(__cdecl*)(const UiBridge*);
 using DispatchFn = int(__cdecl*)(int);
@@ -190,6 +199,35 @@ void fill_rect(Canvas& c, float x, float y, float w, float h, float r, float g, 
     const int x1 = std::min(c.w, (int)std::lround(x + w)), y1 = std::min(c.h, (int)std::lround(y + h));
     for (int yy = y0; yy < y1; ++yy)
         for (int xx = x0; xx < x1; ++xx) blend(c.px[yy * c.w + xx], r, g, b, a);
+}
+
+// The "Now playing" card's cover: the picture fitted into its square (aspect kept, centred), bilinear.
+void blit_cover(Canvas& c, const hud::Card& card, float fade)
+{
+    const CoverImage* img = card.art;
+    if (!img || img->w <= 0 || img->h <= 0 || img->rgba.size() < (size_t)img->w * img->h * 4) return;
+    if (card.art_w < 1.f || card.art_h < 1.f) return;
+    const float k = std::min(card.art_w / img->w, card.art_h / img->h);
+    const float dw = img->w * k, dh = img->h * k;
+    const float ox = card.art_x + (card.art_w - dw) * .5f, oy = card.art_y + (card.art_h - dh) * .5f;
+    const int x0 = std::max(0, (int)std::floor(ox)), x1 = std::min(c.w, (int)std::ceil(ox + dw));
+    const int y0 = std::max(0, (int)std::floor(oy)), y1 = std::min(c.h, (int)std::ceil(oy + dh));
+    auto at = [&](int xx, int yy, int ch) { return (float)img->rgba[((size_t)yy * img->w + xx) * 4 + ch]; };
+    for (int y = y0; y < y1; ++y) {
+        const float fy = (y + .5f - oy) / dh * img->h - .5f;
+        const int ya = std::clamp((int)std::floor(fy), 0, img->h - 1), yb = std::min(ya + 1, img->h - 1);
+        const float ty = std::clamp(fy - ya, 0.f, 1.f);
+        for (int x = x0; x < x1; ++x) {
+            const float fx = (x + .5f - ox) / dw * img->w - .5f;
+            const int xa = std::clamp((int)std::floor(fx), 0, img->w - 1), xb = std::min(xa + 1, img->w - 1);
+            const float tx = std::clamp(fx - xa, 0.f, 1.f);
+            float v[4];
+            for (int ch = 0; ch < 4; ++ch)
+                v[ch] = ((at(xa, ya, ch) * (1 - tx) + at(xb, ya, ch) * tx) * (1 - ty) +
+                         (at(xa, yb, ch) * (1 - tx) + at(xb, yb, ch) * tx) * ty) / 255.f;
+            blend(c.px[y * c.w + x], v[0], v[1], v[2], v[3] * fade);
+        }
+    }
 }
 
 std::wstring hud_text(const std::string& s){
@@ -459,11 +497,13 @@ void run()
                 std::to_string(s.playlist_focused)+","+std::to_string(s.playlist_loading)+","+
                 std::to_string(s.playlist_keyboard)+","+std::to_string(s.xbox_names)+","+
                 std::to_string(int(s.playlist_hold_progress*24));
+            if(card.art)key+="|art:"+std::to_string(reinterpret_cast<size_t>(card.art));
             if(key==last)return;
             last.clear();
             if(!canvas.resize(int(card.w),int(card.h)))return;
             memset(canvas.px,0,size_t(canvas.w)*canvas.h*4);
             for(const auto& b:card.boxes)fill_rect(canvas,b.x,b.y,b.w,b.h,b.r,b.g,b.b,b.a);
+            blit_cover(canvas,card,fade);
             for(const auto& t:card.labels)
                 text(canvas,faces[t.face],t.text,int(t.x+.5f),int(t.y+t.height*.5f+.5f),0,1.f,t.shade,false);
             for(const auto& glyph:card.glyphs)draw_glyph(canvas,pfont,glyph);
@@ -800,7 +840,10 @@ void install_size_watch()
     if (SUCCEEDED(hr) && sc) {
         void** vt = *reinterpret_cast<void***>(sc);
         DWORD old = 0;
-        if (VirtualProtect(&vt[8], sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {
+        if (vt[8] == reinterpret_cast<void*>(&size_present)) {
+            // Already watching. Taking our own hook as the "previous" Present would make it call itself
+            // every frame: a stack overflow at the first frame (issue #86).
+        } else if (VirtualProtect(&vt[8], sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {
             g_prev_present = reinterpret_cast<PresentFn>(vt[8]);
             InterlockedExchangePointer(&vt[8], reinterpret_cast<void*>(&size_present));
             VirtualProtect(&vt[8], sizeof(void*), old, &old);
@@ -839,6 +882,9 @@ bool bridge_draw(const fm::UiBridge* b)
         std::lock_guard<std::mutex> lk(fm::g_mu);
         s = fm::g_state;
     }
+    // Hosts from before the RGBA canvases draw the card without its cover, as before.
+    if (b->size < offsetof(fm::UiBridge, draw_canvas) + sizeof(void*) || !b->create_canvas || !b->update_canvas || b->draw_canvas == nullptr)
+        s.np_cover.reset();
     if(!b->draw_rect || (!b->draw_text &&
        (b->size<offsetof(fm::UiBridge,draw_text_ex)+sizeof(void*) || !b->draw_text_ex)))return false;
     // VISE reads fonts from its scripts folder only, and only with vise-luau installed. Without them the text comes in a
@@ -886,10 +932,19 @@ bool bridge_draw(const fm::UiBridge* b)
     if(playlist)np_k=0;
     if (!song && vol_k <= 0 && src_k <= 0 && !ctl && !playlist && np_k <= 0) return true;
 
-    // VISE's overlay draws in the swap chain's pixels (see install_size_watch); the window when unknown.
+    // The size VISE's overlay draws at: VISE says so itself (0.6+). Before, the swap chain's size was used, but on
+    // runners that render the game larger than its window (a 4K picture in a 1440p window) VISE draws at the
+    // window's size, so everything on the right half was off screen (issues #66 and #90). Older VISE: the swap
+    // chain's pixels (see install_size_watch), or the window when unknown.
     g_sc_game = g_bridge_game;
     float sw = (float)rc.right, sh = (float)rc.bottom;
-    if (GetTickCount64() - g_sc_ms.load() < 3000 && g_sc_w.load() && g_sc_h.load()) {
+    float vw = 0.f, vh = 0.f;
+    if (b->size >= offsetof(fm::UiBridge, get_viewport_size) + sizeof(void*) && b->get_viewport_size)
+        b->get_viewport_size(b->ctx, &vw, &vh);
+    if (vw >= 320.f && vh >= 200.f && vw < 16384.f && vh < 16384.f) {
+        sw = vw;
+        sh = vh;
+    } else if (GetTickCount64() - g_sc_ms.load() < 3000 && g_sc_w.load() && g_sc_h.load()) {
         sw = (float)g_sc_w.load();
         sh = (float)g_sc_h.load();
     }
@@ -978,9 +1033,31 @@ bool bridge_draw(const fm::UiBridge* b)
             };
         auto cards=fm::hud::layout(s,sw,sh,ctl,np_k>0,measure);
         if(playlist)cards.controls=fm::hud::playlist_layout(s,sw,sh,measure);
+        auto cover=[&](const fm::hud::Card& card,float fade){
+            const fm::CoverImage* img=card.art;
+            if(!img || img->w<=0 || img->h<=0 || card.art_w<1.f || card.art_h<1.f)return;
+            if(b->size<offsetof(fm::UiBridge,draw_canvas)+sizeof(void*) || !b->create_canvas || !b->update_canvas || !b->draw_canvas)return;
+            static uint32_t canvas_id=0;
+            static const void* uploaded=nullptr;
+            static int cw=0,ch=0;
+            if(img->w!=cw || img->h!=ch){
+                if(canvas_id && b->destroy_canvas)b->destroy_canvas(b->ctx,canvas_id);
+                canvas_id=b->create_canvas(b->ctx,(uint32_t)img->w,(uint32_t)img->h);
+                cw=img->w;ch=img->h;uploaded=nullptr;
+            }
+            if(canvas_id && uploaded!=img){
+                if(b->update_canvas(b->ctx,canvas_id,img->rgba.data(),img->rgba.size(),(uint32_t)img->w*4))uploaded=img;
+            }
+            if(!canvas_id || uploaded!=img)return;
+            const float k=std::min(card.art_w/img->w,card.art_h/img->h);
+            const float dw=img->w*k,dh=img->h*k;
+            b->draw_canvas(b->ctx,canvas_id,card.x+card.art_x+(card.art_w-dw)*.5f,
+                           card.y+card.art_y+(card.art_h-dh)*.5f,dw,dh,1,1,1,fade);
+        };
         auto panel=[&](const fm::hud::Card& card,float fade){
             for(const auto& box:card.boxes)
                 b->draw_rect(b->ctx,card.x+box.x,card.y+box.y,box.w,box.h,box.r,box.g,box.b,box.a*fade,box.radius);
+            cover(card,fade);
             for(const auto& t:card.labels){
                 font=faces[t.face];
                 put_text(card.x+t.x,card.y+t.y,t.text,t.shade,t.shade,t.shade,fade);
@@ -1016,6 +1093,13 @@ bool bridge_draw(const fm::UiBridge* b)
 
 } // namespace
 
+// One watch for the whole plugin: VISE's HUD and vise-luau's bridge can both ask for it (issue #86).
+void install_size_watch_once()
+{
+    static std::atomic<bool> started{false};
+    if (!started.exchange(true)) std::thread(install_size_watch).detach();
+}
+
 void gta6cr_uninstall_size_watch()
 {
     // Only take the hook out if nothing has replaced it since (VISE puts its own entry back itself).
@@ -1040,8 +1124,7 @@ extern "C" __declspec(dllexport) int __cdecl vise_luau_set_ui_bridge(const fm::U
         fm::g_reload_fonts=true;
         fm::g_bridge_frame_ms=0;
         if (fm::g_log) fm::g_log("radio HUD: VISE overlay %s", bridge ? "bound" : "cleared");
-        static std::atomic<bool> watching{false};
-        if (bridge && !watching.exchange(true)) std::thread(install_size_watch).detach();
+        if (bridge) install_size_watch_once();
     }
     fm::SetBridgeFn sets[8];
     fm::DispatchFn disps[8];
@@ -1124,8 +1207,7 @@ const UiBridge* core_bridge()
     g_bridge = &g_core_bridge;
     g_reload_fonts = true;
     if (g_log) g_log("radio HUD: VISE overlay bound (HUD callback)");
-    static std::atomic<bool> watching{false};
-    if (!watching.exchange(true)) std::thread(install_size_watch).detach();
+    install_size_watch_once();
     return &g_core_bridge;
 }
 

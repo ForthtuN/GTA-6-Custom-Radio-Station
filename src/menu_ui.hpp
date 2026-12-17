@@ -20,7 +20,8 @@ struct Actions {
     std::function<std::string(const std::string &)> remove, link_status, retry;
     std::function<AudioPath()> audio;
     std::function<bool()> spotify_capture_failed, apple_capture_failed, xbox_prompts;
-    std::function<std::string(const std::string &)> pad_label;
+    // A pad binding's button names. xbox: 1 = Xbox names, 0 = PlayStation, -1 = the controller in use.
+    std::function<std::string(const std::string &, int xbox)> pad_label;
 };
 enum class Footer { rows, reset, inline_reset, minus, plus };
 constexpr bool on_stepper(Footer f) { return f == Footer::minus || f == Footer::plus; }
@@ -218,6 +219,10 @@ struct Menu {
     AudioPath audio_path() const { return opened_audio; }
     bool show_field(const Field &, Tier) const;
     bool preset_active() const;
+    // Button names for the bindings: the xbox / dualsense preset's own (1 / 0), else -1 (the
+    // controller in use), so a preset's rows read the way that preset is described.
+    int binding_names() const;
+    bool binding_xbox() const;
     void reload_after(const Field &);
     void start_edit(const Field &, int);
     void go(int, int selected = 0);

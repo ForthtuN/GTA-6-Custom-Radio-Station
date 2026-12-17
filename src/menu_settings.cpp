@@ -290,11 +290,11 @@ bool replace_file(const std::filesystem::path &p, const std::string &old, const 
     }
     return true;
 }
-// Shuffle, Custom on/off and the anytime controller repeat stay yours under every preset: assign
-// them any time. The presets set Repeat on the wheel (X / Square) and on the keyboard ([).
+// Shuffle and Custom on/off stay yours under every preset: assign them any time. Repeat belongs to
+// the preset: on the wheel (X / Square) and on the keyboard ([); the anytime controller repeat
+// (pad_repeat) is only used with controls_preset=custom.
 static bool kept_by_user(const std::string &key) {
-    return key == "key_shuffle" || key == "pad_shuffle" || key == "key_toggle" || key == "pad_toggle" ||
-           key == "pad_repeat";
+    return key == "key_shuffle" || key == "pad_shuffle" || key == "key_toggle" || key == "pad_toggle";
 }
 const std::vector<std::string> &binding_keys() {
     static const std::vector<std::string> keys = [] {

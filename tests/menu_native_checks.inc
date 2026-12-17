@@ -174,7 +174,9 @@ static int check_native_radio(){
     a.link_status=[](auto){return "Failed";};
     a.retry=[&](auto){++retries;return "Retrying";};
     a.paste=[](){return "paste";};
-    a.pad_label=[](const std::string& key){return pad_name(parse_pad(key));};
+    a.pad_label=[](const std::string& key,int xbox){
+        return xbox<0?pad_name(parse_pad(key)):pad_name(parse_pad(key),xbox==1);
+    };
     data["custom_logo"]="private.png";
     data["pad_wheel_vol_up"]="Y";data["pad_wheel_vol_down"]="X";data["pad_wheel_source"]="START";
     REQUIRE(integrated_radio_off("radio.custom = Off\r\n"));
@@ -246,7 +248,7 @@ static int check_native_radio(){
         REQUIRE(help.find("Saves automatically.")==std::string::npos);
     }
     REQUIRE(!field("pad_scrub_hold") && ix("pad_scrub_hold")==n.items().size());
-    REQUIRE(expected==73 && hidden==33);
+    REQUIRE(expected==78 && hidden==34);
     REQUIRE(row("playlist_mode").label=="Playlist Mode" && row("playlist_mode").tab=="PLAYBACK");
     REQUIRE(row("playlist_mode").help.find("Radio Clock")!=std::string::npos);
     REQUIRE(row("playlist_mode").help.find("Spotify and live streams")!=std::string::npos);
@@ -385,7 +387,8 @@ static int check_native_radio(){
     }
     REQUIRE(controls==std::vector<std::string>({"PRESET","CONTROLLER - RADIO WHEEL","KEYBOARD SHORTCUTS"}));
     REQUIRE(advanced==std::vector<std::string>({"AUDIO","PLAYBACK","YOUTUBE","SPOTIFY","APPLE MUSIC","TIDAL","CONTROLLER - ANYTIME"}));
-    REQUIRE(n.items().size()==75);
+    if(n.items().size()!=80)std::fprintf(stderr,"native rows: %zu\n",n.items().size());
+    REQUIRE(n.items().size()==80);
     REQUIRE(change("key_vol_down") && change("record") && n.input("[",false,true) && change("save"));
     REQUIRE(change("key_vol_up") && change("record") && n.input("]",false,true) && change("save"));
     REQUIRE(command(8,"key_vol_up") && data["key_vol_up"]=="=" && data["key_vol_down"]=="[");
@@ -442,13 +445,21 @@ static int check_native_radio(){
     REQUIRE(!row("pad_wheel_next_track").enabled && !row("key_pause").enabled && !row("pad_wheel_pause").enabled);
     REQUIRE(row("pad_wheel_next_track").help.find("Set Controls preset to Custom")!=std::string::npos);
     REQUIRE(row("source_hold_seconds").enabled && row("pause_hold_seconds").enabled);
+    // The Xbox preset's rows use Xbox names, whatever controller is in use; DualSense uses PlayStation names.
+    {
+        const auto vol=row("pad_wheel_vol_up").label;
+        REQUIRE(vol.find(": Y")!=std::string::npos && vol.find("Triangle")==std::string::npos);
+    }
     REQUIRE(!change("pad_wheel_next_track"));
     REQUIRE(command(8,"controls_preset") && data["controls_preset"]=="custom" && row("pad_wheel_next_track").enabled);
     REQUIRE(data["pad_wheel_next_track"]=="RIGHT");
+    REQUIRE(change("controls_preset",3) && data["controls_preset"]=="dualsense");
+    REQUIRE(row("pad_wheel_vol_up").label.find(": Triangle")!=std::string::npos);
+    REQUIRE(command(8,"controls_preset") && data["controls_preset"]=="custom");
     REQUIRE(change("controls_preset",1) && row("controls_preset").label=="Controls preset: Automatic");
     REQUIRE(command(8,"controls_preset") && data["controls_preset"]=="custom");
     for(auto id:{"pad_wheel_hold_next_source","pad_wheel_hold_prev_source","pad_wheel_pause","pad_wheel_hold_repeat",
-                 "source_hold_seconds","pause_hold_seconds"})
+                 "source_hold_seconds","pause_hold_seconds","repeat_hold_seconds"})
         REQUIRE(row(id).section=="CONTROLLER - RADIO WHEEL" && row(id).tab=="CONTROLS");
     REQUIRE(row("pad_wheel_pause").label=="Play / pause (hold): Unassigned");
     // Hold times move in half seconds on the slider; Select allows any tenth.

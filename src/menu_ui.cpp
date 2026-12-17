@@ -77,7 +77,7 @@ static std::string effective_number(const Field &f,const std::string &value) {
     if (f.key!="music_boost" && f.key!="spotify_boost" && f.key!="apple_music_boost" &&
         f.key!="scrub_step_seconds" && f.key!="volume_step" &&
         f.key!="level_target" && f.key!="now_playing_seconds" &&
-        f.key!="pause_hold_seconds" && f.key!="source_hold_seconds") return value;
+        f.key!="pause_hold_seconds" && f.key!="repeat_hold_seconds" && f.key!="source_hold_seconds") return value;
     char *end=nullptr;
     const double n=std::strtod(value.c_str(),&end);
     if (end==value.c_str() || *end) return value;
@@ -108,7 +108,7 @@ static std::string unit(const Field &f) {
     if (k == "outside_range" || k == "radio_range")
         return " m";
     if (k == "scrub_step_seconds" || k == "vol_bar_seconds" || k == "now_playing_seconds" ||
-        k == "pause_hold_seconds" || k == "source_hold_seconds")
+        k == "pause_hold_seconds" || k == "repeat_hold_seconds" || k == "source_hold_seconds")
         return " s";
     if (k == "youtube_cache_mb" || k == "youtube_preload_mb")
         return " MiB";
@@ -273,6 +273,8 @@ const std::string &Menu::setting(const Field &f) const {
 bool Menu::show_field(const Field &f, Tier tier) const {
     if (f.tier != tier || f.tier == Tier::ini) return false;
     auto get = [&](const char *name) -> const std::string & { return setting(*field(name)); };
+    if (f.key == "spotify_auto_car" || f.key == "spotify_keep_pause" || f.key == "spotify_exit_y")
+        return get("spotify") == "1" && audio_path() != AudioPath::game && upper(get("mode")) == "WHEEL";
     if (f.key == "world_genre" || f.key == "world_share" || f.key == "music_boost") {
         if (audio_path() != AudioPath::game) return false;
         if (f.key == "world_share") return upper(get("world_genre")) == "ANY";
@@ -306,6 +308,14 @@ bool Menu::show_field(const Field &f, Tier tier) const {
 bool Menu::preset_active() const {
     return controls_preset(setting(*field("controls_preset"))) != nullptr;
 }
+int Menu::binding_names() const {
+    const auto *p = controls_preset(setting(*field("controls_preset")));
+    return !p ? -1 : p->name == "xbox" ? 1 : p->name == "dualsense" ? 0 : -1;
+}
+bool Menu::binding_xbox() const {
+    const int names = binding_names();
+    return names >= 0 ? names == 1 : act.xbox_prompts && act.xbox_prompts();
+}
 void Menu::reload_after(const Field &f) {
     // Choosing a preset replaces every binding the rows show; reread them all. A smaller
     // cache can lower the preload size with it.
@@ -315,7 +325,7 @@ void Menu::reload_after(const Field &f) {
 }
 std::string Menu::display(const Field &f,const std::string &value) const {
     if (f.kind=="pad" && !value.empty() && act.pad_label) {
-        auto name=act.pad_label(value);
+        auto name=act.pad_label(value,binding_names());
         if (!name.empty()) return name;
     }
     return shown(f,value);

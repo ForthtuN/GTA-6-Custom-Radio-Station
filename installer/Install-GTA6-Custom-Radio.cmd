@@ -34,7 +34,7 @@ exit /b %GTA6CR_EXIT%
 #  - Installs or updates GTA6 Custom Radio (kunaiss/GTA-6-Custom-Radio-Station) from the accompanying ZIP or, for the standalone installer, its latest release.
 #    Your settings (radio.ini), YouTube links, music, logo and cache are never overwritten.
 # Usage: double-click for the menu, drag your runner folder onto this file, or
-#        Install-GTA6-Custom-Radio.cmd /install "<runner folder>" [/skipvise]  |  /uninstall "<runner folder>"  |  /help
+#        Install-GTA6-Custom-Radio.cmd /install "<runner folder>" [/skipvise | /kerosene]  |  /uninstall "<runner folder>"  |  /help
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest is many times faster without the progress bar
@@ -336,9 +336,9 @@ function Select-ViseMode($state, [switch]$SkipVise) {
     if (!$state.Complete) {
         Write-Warn 'No complete VISE install detected. Without a compatible loader the radio will not load.'
     } elseif (!$state.Version) {
-        Write-Warn 'VISE version unknown. It may not work with this build. Tested with VISE 0.4.0, 0.5.0, 0.5.2 and 0.6.2.'
-    } elseif ($state.Version -notin '0.4.0','0.5.0','0.5.2','0.6.2') {
-        Write-Warn "VISE $($state.Version) may not work with this build. Tested with VISE 0.4.0, 0.5.0, 0.5.2 and 0.6.2."
+        Write-Warn 'VISE version unknown. It may not work with this build. Tested with VISE 0.4.0, 0.5.0, 0.5.2, 0.6.2 and 0.7.1.'
+    } elseif ($state.Version -notin '0.4.0','0.5.0','0.5.2','0.6.2','0.7.1') {
+        Write-Warn "VISE $($state.Version) may not work with this build. Tested with VISE 0.4.0, 0.5.0, 0.5.2, 0.6.2 and 0.7.1."
     } else {
         Write-Info "Detected VISE $($state.Version)."
     }
@@ -365,7 +365,7 @@ function Select-ViseMode($state, [switch]$SkipVise) {
     }
 }
 
-function Install-Vise([string]$dir, $state) {
+function Install-Vise([string]$dir, $state, [switch]$Kerosene) {
     Write-Host ''
     Write-Host '  VISE (script extender the mod runs on)' -ForegroundColor White
     $have = if ($state.Managed) { $state.Version }
@@ -375,7 +375,7 @@ function Install-Vise([string]$dir, $state) {
         return $false
     }
     $latest = Get-VersionText $rel.tag_name
-    if ($have -and $have -eq $latest) { Write-Ok "VISE $have is up to date"; return $true }
+    if ($have -and $have -eq $latest -and !$Kerosene) { Write-Ok "VISE $have is up to date"; return $true }
     $asset = @($rel.assets | Where-Object { $_.name -match $VISE_ASSET_RE } | Select-Object -First 1)
     if ($asset.Count -eq 0) { Write-Err "VISE $latest has no Windows runner bundle to download."; return [bool]$have }
     if ($have) { Write-Info "Updating VISE $have -> $latest" } else { Write-Info "Installing VISE $latest" }
@@ -388,12 +388,51 @@ function Install-Vise([string]$dir, $state) {
     $viseCmd = @(Get-ChildItem -LiteralPath $ex -Filter 'Install-VISE.cmd' -File -Recurse | Select-Object -First 1)
     if ($viseCmd.Count -eq 0) { Write-Err "The VISE download has no Install-VISE.cmd."; return $false }
     Write-Info "Running VISE's own installer"
-    $argLine = '/c ""' + $viseCmd[0].FullName + '" /install "' + $dir + '""'
+    $menu = ''
+    if ($Kerosene) {
+        # VISE runs Kerosene through its own ViceHook bridge, so VISE keeps the game's loader and both load together.
+        $menu = ' --menu=kerosene'
+        Write-Info 'VISE''s installer adds Kerosene (F4) next to VISE Menu (Insert)'
+    }
+    $argLine = '/c ""' + $viseCmd[0].FullName + '" /install "' + $dir + '"' + $menu + '"'
     $p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList $argLine -Wait -NoNewWindow -PassThru
     if ($p.ExitCode -eq 3) { Write-Err "VISE couldn't install: the game is still running."; return $false }
     if ($p.ExitCode -ne 0) { Write-Err "VISE's installer stopped with code $($p.ExitCode)."; return $false }
     Write-Ok "VISE $latest installed"
+    if ($Kerosene) { Write-Ok 'Kerosene installed: F4 opens it, Insert opens VISE Menu' }
     return $true
+}
+
+# Kerosene's own installer puts ViceHook's loader in place of VISE's (xinput1_4.dll) and moves VISE's to
+# Kerosene-backup\<date>\. Then VISE, and with it Custom Radio, no longer loads. Put VISE's loader back.
+function Repair-ViseLoader([string]$dir) {
+    $loader = Join-Path $dir 'xinput1_4.dll'
+    $backups = Join-Path $dir 'Kerosene-backup'
+    if (!(Test-Path -LiteralPath $loader -PathType Leaf) -or !(Test-Path -LiteralPath $backups -PathType Container)) { return }
+    $isVise = {
+        param($file)
+        try {
+            $bytes = [System.IO.File]::ReadAllBytes($file)
+            $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+            $wide = [System.Text.Encoding]::Unicode.GetString($bytes)
+            return ($ascii.Contains('vise_core.dll') -or $wide.Contains('vise_core.dll'))
+        } catch { return $false }
+    }
+    if (& $isVise $loader) { return }
+    $saved = @(Get-ChildItem -LiteralPath $backups -Filter 'xinput1_4.dll' -File -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { & $isVise $_.FullName } | Sort-Object LastWriteTime -Descending)
+    Write-Warn 'Kerosene''s own installer replaced VISE''s loader (xinput1_4.dll), so VISE and Custom Radio don''t load.'
+    if ($saved.Count -eq 0) {
+        Write-Warn 'No copy of VISE''s loader in Kerosene-backup: choose "Install or update VISE" to put it back.'
+        return
+    }
+    Write-Info 'To use Kerosene and Custom Radio together, install Kerosene through VISE (this installer can do it).'
+    if (!(Read-YesNo '  Put VISE''s loader back?' $true)) { Write-Warn 'Left as it is: Custom Radio won''t load.'; return }
+    $keep = Join-Path $backups ('replaced-by-custom-radio-' + (Get-Date -Format 'yyyy-MM-dd_HHmmss'))
+    New-Item -ItemType Directory -Path $keep -Force | Out-Null
+    Copy-Item -LiteralPath $loader -Destination (Join-Path $keep 'xinput1_4.dll') -Force
+    Copy-Item -LiteralPath $saved[0].FullName -Destination $loader -Force
+    Write-Ok "VISE's loader is back. The one it replaced is in $keep"
 }
 
 # The mod draws its bars inside the game through VISE's overlay: enable_overlay = true in vise.ini.
@@ -639,7 +678,7 @@ function Install-Mod([string]$dir, [string]$profilePath) {
     return $true
 }
 
-function Invoke-Install([string]$preselected, [switch]$SkipVise) {
+function Invoke-Install([string]$preselected, [switch]$SkipVise, [switch]$Kerosene) {
     Show-Banner
     $dir = $null
     if ($preselected) { $dir = Resolve-RunnerDir $preselected } else { $dir = Select-RunnerFolder }
@@ -660,9 +699,16 @@ function Invoke-Install([string]$preselected, [switch]$SkipVise) {
         Write-Info 'Radio only. VISE, its settings and input plugins will stay unchanged.'
         Write-Info 'For the radio HUD, check that enable_overlay = true in vise.ini.'
     } elseif ($mode -eq 'install') {
-        if (-not (Install-Vise $dir $state)) { Write-Err 'VISE is needed for the mod.'; return 1 }
+        # Optional, off unless asked for: Kerosene, the mod menu, installed by VISE next to VISE (issue #59).
+        $withKerosene = [bool]$Kerosene
+        if (!$withKerosene -and $Interactive) {
+            $withKerosene = Read-YesNo '  Also install Kerosene (mod menu, F4) next to VISE? VISE Menu stays on Insert.' $false
+        }
+        $viseOk = if ($withKerosene) { Install-Vise $dir $state -Kerosene } else { Install-Vise $dir $state }
+        if (-not $viseOk) { Write-Err 'VISE is needed for the mod.'; return 1 }
         Set-ViseOverlay $dir
     }
+    Repair-ViseLoader $dir
     if (-not (Install-Mod $layout.Target $layout.Data)) { return 1 }
     if ($mode -eq 'install') { Set-LarpMnk $layout.Target }
     $data = $layout.Data
@@ -732,6 +778,7 @@ function Show-Usage {
     Write-Host '  Install-GTA6-Custom-Radio.cmd "<runner folder>"        install / update into that folder'
     Write-Host '  Install-GTA6-Custom-Radio.cmd /install "<runner folder>"    install/update the mod and VISE without questions'
     Write-Host '  Install-GTA6-Custom-Radio.cmd /install "<runner folder>" /skipvise    radio only, leave VISE unchanged'
+    Write-Host '  Install-GTA6-Custom-Radio.cmd /install "<runner folder>" /kerosene    also install Kerosene through VISE'
     Write-Host '  Install-GTA6-Custom-Radio.cmd /uninstall "<runner folder>"  remove the mod (keeps your music and settings)'
     Write-Host 'Exit codes: 0 = OK, 1 = error, 3 = the game is running, 4 = nothing to uninstall'
 }
@@ -744,7 +791,7 @@ $arg2 = if ($env:GTA6CR_ARG2) { $env:GTA6CR_ARG2.Trim() } else { '' }
 
 try {
     $arg3 = $env:GTA6CR_ARG3
-    if ($env:GTA6CR_ARG4 -or ($arg3 -and ($arg1 -notmatch '^(/|--?)install$' -or $arg3 -ne '/skipvise'))) {
+    if ($env:GTA6CR_ARG4 -or ($arg3 -and ($arg1 -notmatch '^(/|--?)install$' -or $arg3 -notin '/skipvise','/kerosene'))) {
         Show-Usage; exit 1
     }
     if ($arg1 -ne '') {
@@ -752,7 +799,7 @@ try {
             '^(/|--?)install$' {
                 if (!$arg2 -or $arg2.StartsWith('/')) { Show-Usage; exit 1 }
                 $Interactive = $false
-                exit (Invoke-Install $arg2 -SkipVise:($arg3 -eq '/skipvise'))
+                exit (Invoke-Install $arg2 -SkipVise:($arg3 -eq '/skipvise') -Kerosene:($arg3 -eq '/kerosene'))
             }
             '^(/|--?)uninstall$' { if ($arg2 -eq '') { Show-Usage; exit 1 }; exit (Invoke-Uninstall $arg2) }
             '^(/\?|/help|--?help|-h)$' { Show-Usage; exit 0 }

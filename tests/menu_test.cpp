@@ -170,17 +170,18 @@ int main(int argc, char **argv) {
     T(values(cfg).at("playlist_mode")=="0");
     T(field("pause_when_unfocused")->label=="Pause when unfocused" && field("pause_when_unfocused")->def=="0");
     T(values(cfg).at("radio_clock")=="1" && values(cfg).at("pause_when_unfocused")=="0");
-    T(keys.size() == 106 && !keys.count("pad_scrub_hold"));
+    T(keys.size() == 112 && !keys.count("pad_scrub_hold"));
     T(keys.count("key_add_youtube") == 0 && keys.count("pad_add_youtube") == 0);
     T(field("now_playing") && field("now_playing")->def == "1" && valid(*field("now_playing"), "2"));
     T(field("now_playing_x")->tier == Tier::ini && field("now_playing_y")->tier == Tier::ini);
-    for (const char *k : {"silence_clone", "mute_game_radio", "play_outside_car", "outside_range", "outside_volume",
+    for (const char *k : {"silence_clone", "long_show", "mute_game_radio", "play_outside_car", "outside_range", "outside_volume",
                           "car_muffle", "play_from_radios", "radio_range", "radio_volume", "spatial_sound", "mode",
                           "game_sound", "media_slider", "station_icon", "youtube_auto_update", "custom_logo"})
         T(field(k) && field(k)->tier == Tier::ini);
     // The controls preset and the held wheel actions live in Settings -> Controls and apply at once.
     for (const char *k : {"controls_preset", "pad_wheel_pause", "pad_wheel_hold_next_source",
-                          "pad_wheel_hold_prev_source", "pause_hold_seconds", "source_hold_seconds"})
+                          "pad_wheel_hold_prev_source", "pause_hold_seconds", "repeat_hold_seconds",
+                          "source_hold_seconds"})
         T(field(k) && field(k)->tier == Tier::regular && field(k)->group == "Controls" &&
           field(k)->restart == (std::string(k) == "controls_preset"));
     for (const char *k : {"level_mode", "level_target", "music_boost", "spotify_player", "spotify_boost",
@@ -249,13 +250,14 @@ int main(int argc, char **argv) {
         size_t bindings = 0;
         for (auto &f : fields()) bindings += f.kind == "key" || f.kind == "pad";
         T(bindings == 31);
-        // Shuffle, Custom on/off and the anytime controller repeat stay the user's own under every preset.
-        for (const char *kept : {"key_shuffle", "pad_shuffle", "key_toggle", "pad_toggle", "pad_repeat"})
+        // Shuffle and Custom on/off stay the user's own under every preset.
+        for (const char *kept : {"key_shuffle", "pad_shuffle", "key_toggle", "pad_toggle"})
             T(field(kept) && !preset_binding(kept));
         T(preset_binding("key_pause") && preset_binding("pad_wheel_vol_up"));
-        T(preset_binding("key_repeat") && preset_binding("pad_wheel_hold_repeat"));
+        // Repeat belongs to the preset; the anytime controller repeat is only for Custom.
+        T(preset_binding("key_repeat") && preset_binding("pad_wheel_hold_repeat") && preset_binding("pad_repeat"));
         bindings = binding_keys().size();
-        T(bindings == 26);
+        T(bindings == 27);
         std::string choices = "custom";
         for (auto &p : controls_presets()) {
             choices += "|" + p.name;
@@ -322,6 +324,11 @@ int main(int argc, char **argv) {
             T((x.empty() || k.empty()) && a == x + k);
         }
         T(field("pause_hold_seconds")->def == "2" && field("source_hold_seconds")->def == "4");
+        T(field("repeat_hold_seconds")->def == "2" && valid(*field("repeat_hold_seconds"), "0") &&
+          !valid(*field("repeat_hold_seconds"), "11"));
+        for (auto &p : controls_presets())
+            for (auto &[key, value] : p.bindings)
+                if (key == "pad_repeat") T(value.empty());
         T(valid(*field("source_hold_seconds"), "0") && !valid(*field("source_hold_seconds"), "11"));
         m = {{"controls_preset", "custom"}, {"pad_wheel_vol_up", "UP"}};
         apply_controls_preset(m);

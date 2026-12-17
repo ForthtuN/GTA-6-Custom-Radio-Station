@@ -5,6 +5,7 @@
 #include "../src/menu_surface_host.hpp"
 #include "../src/menu_desktop.inc"
 #include "../src/menu_capture.inc"
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -226,6 +227,16 @@ int wmain(int argc, wchar_t **argv) {
     fs::create_directories(root / L"music");
     REQUIRE(check_async_logging(root / L"async log") == 0);
     {
+        const auto ini = root / L"vehicle-options.ini";
+        put(ini, "mode=wheel\n");
+        const auto defaults = load_config(ini.wstring());
+        REQUIRE(!defaults.spotify_auto_car && !defaults.spotify_keep_pause && defaults.spotify_exit_y);
+        put(ini, "spotify_auto_car=1\nspotify_keep_pause=1\nspotify_exit_y=0\n");
+        const auto changed = load_config(ini.wstring());
+        REQUIRE(changed.spotify_auto_car && changed.spotify_keep_pause && !changed.spotify_exit_y);
+        fs::remove(ini);
+    }
+    {
         const auto current=root/L"radio.log", previous=root/L"radio.log.1";
         const auto read=[](const fs::path& p){
             std::ifstream in(p);std::string s;std::getline(in,s);return s;
@@ -339,8 +350,13 @@ int wmain(int argc, wchar_t **argv) {
                 xbox.pad_wheel_hold_next_source==XINPUT_GAMEPAD_START &&
                 xbox.pad_wheel_hold_prev_source==XINPUT_GAMEPAD_BACK &&
                 xbox.pad_wheel_hold_repeat==XINPUT_GAMEPAD_X && !xbox.key_repeat);
-        REQUIRE(xbox.pause_hold_seconds==2.0f && xbox.source_hold_seconds==4.0f);
-        const auto timed=parse_config("controls_preset=dualsense\npause_hold_seconds=1.5\nsource_hold_seconds=60\n");
+        REQUIRE(xbox.pause_hold_seconds==2.0f && xbox.repeat_hold_seconds==2.0f && xbox.source_hold_seconds==4.0f);
+        const auto timed=parse_config("controls_preset=dualsense\npause_hold_seconds=1.5\nsource_hold_seconds=60\n"
+                                      "repeat_hold_seconds=0.5\npad_repeat=SQUARE\nkey_repeat=R\n");
+        // Repeat has its own hold time; a preset ignores the user's pad_repeat / key_repeat lines.
+        REQUIRE(timed.repeat_hold_seconds==0.5f && !timed.pad_repeat && !timed.key_repeat);
+        REQUIRE(parse_config("pad_repeat=SQUARE\nkey_repeat=R\n").pad_repeat==XINPUT_GAMEPAD_X &&
+                parse_config("controls_preset=custom\nkey_repeat=R\n").key_repeat=='R');
         REQUIRE(timed.pause_hold_seconds==1.5f && timed.source_hold_seconds==10.0f &&
                 timed.pad_wheel_pause==XINPUT_GAMEPAD_RIGHT_THUMB && timed.pad_wheel_hold_repeat==XINPUT_GAMEPAD_X);
         REQUIRE(!Config{}.pad_wheel_pause && !Config{}.pad_wheel_hold_next_source && !Config{}.pad_wheel_hold_prev_source);
@@ -670,6 +686,14 @@ int wmain(int argc, wchar_t **argv) {
         save_option(*fm::menu::field("level_songs"),"1","0").empty() && !fm::level_track_config().on;
     fm::level_stop(); REQUIRE(level_saved);
     REQUIRE(check_spotify_live(root)==0);
+    // The off logo: "<logo>-off.png" beside the logo, only while it is there.
+    REQUIRE(fm::logo_off_file((root / L"logo.png").wstring()).empty());
+    put(root / L"logo-off.png", "png");
+    REQUIRE(fm::logo_off_file((root / L"logo.png").wstring()) == (root / L"logo-off.png").wstring());
+    put(root / L"art.v2-off.png", "png");
+    REQUIRE(fm::logo_off_file((root / L"art.v2.jpg").wstring()) == (root / L"art.v2-off.png").wstring());
+    fs::remove(root / L"logo-off.png");
+    fs::remove(root / L"art.v2-off.png");
     std::cout << "PASS: menu navigation, cancel, v1.6.1 settings migration, Now Playing, stable sources, "
                  "clipboard/file YouTube edits, stale completions, empty library, no network.\n";
     return 0;

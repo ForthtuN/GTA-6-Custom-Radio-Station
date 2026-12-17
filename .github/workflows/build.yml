@@ -30,14 +30,14 @@ jobs:
           }
           "playlist_only=$($only.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
-      # Build with the newest VISE release (v0.6.2, ABI 1.7). The plugin still runs on older VISE:
+      # Build with the newest VISE release (v0.7.1, ABI 1.8). The plugin still runs on older VISE:
       # it checks for the ABI 1.1 table itself and uses newer host functions only when they are there.
-      - name: Get VISE SDK (v0.6.2)
+      - name: Get VISE SDK (v0.7.1)
         uses: actions/checkout@v4
         with:
           repository: letilav0/VISE
           # Pin the release commit, not the development branch.
-          ref: 2c79b964d7799eef87dc4c94451d9b6f638dc7eb
+          ref: 6f359b376706222300a758f69dd1b8b9cd391483
           persist-credentials: false
           path: vise-sdk-src
 
@@ -68,19 +68,11 @@ jobs:
           build/pause/Release/gta6cr_vise_pause_contract.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-      - name: Get VISE 0.7.0 offline host
-        uses: actions/checkout@v4
-        with:
-          repository: letilav0/VISE
-          ref: f8ac340b7f280f541f33c64c811f2e56319d1c37
-          persist-credentials: false
-          path: vise-070-src
-
-      # Validate callbacks on the runner version installed in Vodka.
-      - name: VISE 0.7.0 pause menu API
+      # The pause menu callbacks against the newest VISE host (v0.7.1).
+      - name: VISE 0.7.1 pause menu API
         shell: pwsh
         run: |
-          cmake -S tests -B build/pause-api -A x64 -T v143 -DGTA6CR_VISE_SOURCE="$env:GITHUB_WORKSPACE/vise-070-src"
+          cmake -S tests -B build/pause-api -A x64 -T v143 -DGTA6CR_VISE_SOURCE="$env:GITHUB_WORKSPACE/vise-sdk-src"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build/pause-api --config Release --target gta6cr_vise_pause_api --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -100,21 +92,25 @@ jobs:
       - name: Build
         run: cmake --build build/mod --config Release --parallel 4
 
-      - name: MP4 decoding and radio menu tests
+      - name: MP4 decoding, Subsonic and radio menu tests
         if: steps.scope.outputs.playlist_only != 'true'
         run: |
           cmake -S tests -B build/tests -A x64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ('${{ github.ref }}' -like 'refs/heads/migration/*') {
-            cmake --build build/tests --config Release --target gta6cr_menu_tests --parallel 4
+            cmake --build build/tests --config Release --target gta6cr_menu_tests gta6cr_subsonic_tests --parallel 4
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             build/tests/Release/gta6cr_menu_tests.exe package/plugins/gta6-custom-radio/radio.ini
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            build/tests/Release/gta6cr_subsonic_tests.exe "$env:RUNNER_TEMP/subsonic-$([guid]::NewGuid())"
             exit $LASTEXITCODE
           }
           cmake --build build/tests --config Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/tests/Release/gta6cr_tests.exe tests/data
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          build/tests/Release/gta6cr_subsonic_tests.exe "$env:RUNNER_TEMP/subsonic-$([guid]::NewGuid())"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/tests/Release/gta6cr_menu_tests.exe package/plugins/gta6-custom-radio/radio.ini
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/tests/Release/gta6cr_switch_raster.exe

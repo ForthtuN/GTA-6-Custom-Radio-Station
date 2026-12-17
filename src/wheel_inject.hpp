@@ -15,6 +15,8 @@ bool wheel_custom_on_wheel();
 void wheel_set_icon_slot(int slot);
 // Empty the clone's copied track lists so the game plays nothing on Custom (default on).
 void wheel_set_silence(bool on);
+// Long show: Custom takes this station's track list instead of the template's (0 = the template's).
+void wheel_set_carrier(uint32_t station_hash);
 // World mix: the game genre Custom carries ("hip_hop", "country", ...; "none" = no genre, so only the
 // player ever tunes to it). Set before wheel_inject.
 void wheel_set_world_genre(const char* name);

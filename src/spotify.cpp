@@ -17,6 +17,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Media.Control.h>
+#include <winrt/Windows.Storage.Streams.h>
 
 #include <algorithm>
 #include <vector>
@@ -214,6 +215,27 @@ bool has_album(GlobalSystemMediaTransportControlsSession const& s)
         return p && !p.AlbumTitle().empty();
     } catch (...) {
         return false;
+    }
+}
+
+// The song's cover picture, as the player publishes it to Windows' media controls (Spotify's album
+// art, for one). The encoded picture (JPEG, PNG, …), read once per song.
+std::shared_ptr<const std::vector<uint8_t>> read_thumbnail(GlobalSystemMediaTransportControlsSessionMediaProperties const& p)
+{
+    try {
+        const auto ref = p.Thumbnail();
+        if (!ref) return {};
+        const auto stream = ref.OpenReadAsync().get();
+        if (!stream) return {};
+        const uint64_t size = stream.Size();
+        if (!size || size > (8u << 20)) return {};
+        winrt::Windows::Storage::Streams::DataReader reader(stream.GetInputStreamAt(0));
+        if (!reader.LoadAsync((uint32_t)size).get()) return {};
+        std::vector<uint8_t> bytes((size_t)size);
+        reader.ReadBytes(winrt::array_view<uint8_t>(bytes.data(), bytes.data() + bytes.size()));
+        return std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+    } catch (...) {
+        return {};
     }
 }
 
@@ -671,8 +693,11 @@ void run()
                 std::wstring title{props.Title()}, artist{props.Artist()};
                 if (target == 2) apple_clean_artist(artist);
                 const int status = (int)pb.PlaybackStatus();
-                if (title + L"\n" + artist != last_key || status != last_status) {
-                    if (title + L"\n" + artist != last_key) ++song_id;
+                const bool song_changed = title + L"\n" + artist != last_key;
+                std::shared_ptr<const std::vector<uint8_t>> art;
+                if (song_changed) art = read_thumbnail(props);
+                if (song_changed || status != last_status) {
+                    if (song_changed) ++song_id;
                     last_key = title + L"\n" + artist;
                     last_status = status;
                     static const char* const kStatus[] = {"closed", "opened", "changing", "stopped", "playing", "paused"};
@@ -695,6 +720,7 @@ void run()
                 if (seek_hold_until > GetTickCount64()) at_s = seek_pos + (playing ? (GetTickCount64() - seek_tick) / 1000.0 : 0);
                 g_state.pos_s = std::clamp(at_s, 0.0, g_state.len_s);
                 g_state.song_id = song_id;
+                if (song_changed) g_state.art = std::move(art);
                 if (rep_on && song_id != rep_song) {
                     rep_on = false;
                     L("media: repeat off (another song)");

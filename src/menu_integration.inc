@@ -285,7 +285,9 @@ void setup_radio_menu() {
     a.spotify_capture_failed = [] { return fm::spotcap_failed(1); };
     a.apple_capture_failed = [] { return fm::spotcap_failed(2); };
     a.xbox_prompts=xbox_names;
-    a.pad_label=[](const std::string &value){return pad_name(parse_pad(value));};
+    a.pad_label=[](const std::string &value,int xbox){
+        return xbox<0 ? pad_name(parse_pad(value)) : pad_name(parse_pad(value),xbox==1);
+    };
     a.paste = clipboard_text;
     a.local_files=[] {return menu_local_files(g_dir);};
     a.prepare_local_move=[](const std::string &path) {return prepare_local_move(g_dir,path);};

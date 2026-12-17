@@ -17,17 +17,18 @@ Own-player settings apply only when the mod plays audio itself. When game audio 
 | --- | --- | --- | --- |
 | `volume` | Settings | `90` | Sets Custom Radio volume independently. With game audio, 90% Custom roughly matches built-in stations at 100%; track loudness can differ. |
 | `game_radio_volume` | Settings | `100` | Scales the built-in stations separately from Custom Radio. 100% leaves their level unchanged. The game's Media slider still applies, and the stock-volume adjustment needs its hook. |
-| `shuffle` | Settings | `1` | Shuffles local, YouTube and Plex tracks. When Spotify is selected, the mod also asks its player to change shuffle. |
+| `shuffle` | Settings | `1` | Shuffles local, YouTube, Plex and Subsonic tracks. When Spotify is selected, the mod also asks its player to change shuffle. |
 | `repeat_count` | Advanced → Playback | `1` | How many more times the song plays when you repeat it (hold `pad_wheel_hold_repeat`: R3 by default, X / Square with a controller preset; or press `key_repeat`, `[` with the keyboard preset). `0` repeats it until you repeat again or change the song. Works on local music, YouTube, Plex, and Spotify / Apple Music / TIDAL (the mod takes the app back to the start of the song just before it ends). |
 | `radio_clock` | Settings | `1` | Keeps track libraries moving while tuned away or out of range. It does not advance Spotify or live streams, or run while paused. |
 | `pause_when_unfocused` | Settings | `0` | Pauses Custom when you switch to another app. The radio settings window still counts as part of the game. |
-| `level_songs` | Settings | `1` | Evens out local, YouTube and Plex track loudness. Uses ReplayGain when present; otherwise the mod measures loudness in the background. Starts with the next track. |
+| `level_songs` | Settings | `1` | Evens out local, YouTube, Plex and Subsonic track loudness. Uses ReplayGain when present; otherwise the mod measures loudness in the background. Starts with the next track. |
 | `mode` | INI only | `wheel` | Choose Custom on the wheel, by shortcut, or when Radio Off is selected. `wheel` adds a station to the wheel; `hotkey` requires assigning a toggle shortcut first; `radio_off` plays Custom when you select Radio Off. |
 | `game_sound` | INI only | `1` | Uses the game's speakers and effects instead of the mod's own player. Requires wheel mode, the shipped audio index, and a working hook. |
 | `music_boost` | Advanced | `6` | Adds gain to Custom music played through the game. The slider runs from -12 to +18 dB (40% = 0 dB, 60% = +6 dB). The engine limits loud peaks. Opening Settings does not rewrite an older out-of-range INI value. |
 | `level_target` | Advanced | `-12` | Sets the loudness for leveled songs. A higher number is louder. The slider runs from -20 to -10 LUFS (80% = -12 LUFS). For example, -10 is louder than -16. Starts with the next track. |
 | `level_mode` | Advanced | `track` | Level songs individually, or keep their differences on tagged albums. Album mode uses album ReplayGain when present and otherwise falls back to track leveling. Starts with the next track. |
 | `silence_clone` | INI only | `1` | Removes stock songs from the copied station in own-player mode. |
+| `long_show` | INI only | `1` | With game sound, Custom's hidden track is The Vault's 83-minute show instead of songs that change every few minutes, so your music rarely has to move to a new stream. `0` uses songs, as before. |
 | `mute_game_radio` | INI only | `1` | Mutes the built-in station while Custom is selected in a car using the fallback player. Has no effect with working game audio or in Radio Off mode. |
 | `media_slider` | INI only | `1` | Internal mixer channel for the Media slider. Minus one disables the hook. Leave at the default unless troubleshooting; the built-in stations volume adjustment needs this hook. |
 
@@ -54,7 +55,7 @@ Own-player settings apply only when the mod plays audio itself. When game audio 
 | `station_name` | Settings | `Custom` | Changes the name of Custom on the radio wheel. Requires the mod's custom station text. Reopen the radio wheel to see the new name. |
 | `custom_text` | INI only | `1` | Gives Custom its own name and song text on the radio wheel. |
 | `station_icon` | INI only | `-1` | Fallback game icon: -1 uses the hidden Thrillbilly slot, 0 the legacy icon and 1-22 a numbered station. The default CUSTOM artwork uses the hidden slot. |
-| `custom_logo` | INI only | `logo.png` | Your image in the radio folder takes priority. With no `logo.png`, the default and legacy slot use the CUSTOM image embedded in the plugin. Leave this setting empty for a game icon only. Loaded at startup. |
+| `custom_logo` | INI only | `logo.png` | Your image in the radio folder takes priority. With no `logo.png`, the default and legacy slot use the CUSTOM image embedded in the plugin. Leave this setting empty for a game icon only. A `logo-off.png` (the logo's name with `-off`) beside it shows while Custom isn't the station that plays (VISE 0.4+). Loaded at startup. |
 | `song_lines` | Settings | `1` | Shows the song title and artist under the station name on the wheel. Requires custom station text. Reopen the wheel to see the change. |
 | `show_song` | INI only | `1` | Allows song information in the main label via the wheel text template. |
 | `wheel_text` | INI only | `"{station}"` | Formats the main wheel label with station name, song or artist. Use `{station}`, `{title}`, `{artist}`, `{song}` and `~n~` for a line break. |
@@ -86,6 +87,7 @@ Own-player settings apply only when the mod plays audio itself. When game audio 
 | `lyrics_font` | INI only | empty | Font face name. Empty uses Segoe UI for Latin text and Microsoft YaHei UI for other scripts. |
 | `lyrics_offset_ms` | INI only | `0` | Moves the line earlier (negative) or later (positive), in milliseconds, for players that report their position late. |
 | `lyrics_max_chars` | INI only | `90` | Longest lyric line in characters, with an ellipsis when cut; 0 = no limit. |
+| `cover_art` | Settings | `1` | Shows the cover picture of the song playing on Custom in the Now Playing card. Local songs: a `cover.jpg` / `folder.png` next to the song, or the cover in the file's own tags. Streaming apps: the picture the player shows in Windows' media controls. Needs VISE 0.6+ for the overlay; older hosts draw the card without a picture. |
 | `show_controls` | Settings | `1` | Shows animated keyboard, PlayStation or Xbox icons on the wheel and supported speaker screens. It does not hide Settings guidance. Lists only the active preset's device; with `controls_preset=auto` it switches to the device you used last. Held actions show their time, such as **(hold 4s)**. |
 | `vol_bar_height` | INI only | `0.085` | Height of the wheel volume indicator relative to screen height. |
 | `vol_bar_seconds` | INI only | `2` | After a volume change the bar stays on the open wheel for 0-10 seconds, then fades over half a second. Zero starts the fade immediately. |
@@ -124,7 +126,7 @@ The `keyboard` keys fit a 60% keyboard (no Pause, Home, End, Page or arrow keys)
 
 `auto` has the `keyboard` column and the controller column at the same time. Xbox and DualSense use the same physical buttons, so `auto` works with either; the names on screen follow the controller you pressed last.
 
-When a button has both a tap and a hold, the song changes when you let go, so a hold never also skips the song. Change the hold times under **Controls → Controller - Radio wheel** (`source_hold_seconds`, `pause_hold_seconds`: 0 to 10 seconds, half-second slider steps, 0 acts on press); they apply with any preset, and the controls box shows them, for example **Next source (hold 4s)**. They work the same in a car and on foot, with headphones or a speaker's radio screen.
+When a button has both a tap and a hold, the song changes when you let go, so a hold never also skips the song. Change the hold times under **Controls → Controller - Radio wheel** (`source_hold_seconds`, `pause_hold_seconds`, `repeat_hold_seconds`: 0 to 10 seconds, half-second slider steps, 0 acts on press); they apply with any preset, and the controls box shows them, for example **Next source (hold 4s)**. They work the same in a car and on foot, with headphones or a speaker's radio screen.
 
 Seeking with the triggers is built in and works the same in every preset. The controller presets leave the shortcuts for when the wheel is closed unassigned, because those would fire while you drive. Keyboard song, volume, source and pause keys work without the wheel, as described below. The preset doesn't change **Controller icons**: choose PlayStation there if your DualSense appears as an Xbox controller.
 
@@ -148,13 +150,13 @@ If the game is set to open the radio wheel with a single **press** of D-pad Left
 | `pad_vol_up` | Advanced | Unassigned | Raises Custom volume by five points without opening the wheel. |
 | `pad_vol_down` | Advanced | Unassigned | Lowers Custom volume by five points without opening the wheel. |
 | `pad_shuffle` | Advanced | Unassigned | Temporarily toggles shuffle; asks Spotify to change shuffle if selected. |
-| `pad_repeat` | Advanced | Unassigned | Repeats the song playing, or stops repeating it, at any time, e.g. `LB+DOWN`. |
-| `pad_wheel_hold_repeat` | Settings | `RS` (R3) | Hold on the open wheel (for `pause_hold_seconds`) to repeat the song playing; hold again to stop. If play / pause is on the same button, a tap plays / pauses and a hold repeats. The Xbox, PlayStation and Automatic presets set it to `X` / `SQUARE`, apart from play / pause on R3. |
+| `pad_repeat` | Advanced | Unassigned | Repeats the song playing, or stops repeating it, at any time, e.g. `LB+DOWN`. Only used with `controls_preset=custom`; every other preset ignores it. On the same button as `pad_wheel_hold_repeat` (e.g. both `SQUARE`), a press repeats with the wheel closed and the hold does it on the open wheel, so one press never toggles twice. |
+| `pad_wheel_hold_repeat` | Settings | `RS` (R3) | Hold on the open wheel (for `repeat_hold_seconds`) to repeat the song playing; hold again to stop. If play / pause is on the same button, a press shorter than `repeat_hold_seconds` plays / pauses and the full hold repeats. The Xbox, PlayStation and Automatic presets set it to `X` / `SQUARE`, apart from play / pause on R3. |
 | `scrub_step_seconds` | Controls → Radio wheel | `5` | On the Custom wheel or speaker screen, use R2/RT to fast-forward or L2/LT to rewind. Full presses move 1 to 20 seconds per step; a light press moves one second. Hold to repeat. |
 | `key_scrub_fwd` | Settings | `O` | Hold to seek forward in one-second steps with the Custom radio wheel or speaker screen open. |
 | `key_scrub_back` | Settings | `U` | Hold to seek backward in one-second steps with the Custom radio wheel or speaker screen open. |
 | `key_shuffle` | Settings | Unassigned | Temporarily toggles shuffle; asks Spotify to change shuffle if selected. |
-| `key_repeat` | Advanced | Unassigned | Repeats the song playing, or stops repeating it. The Keyboard and Automatic presets set it to `[`. |
+| `key_repeat` | Advanced | Unassigned | Repeats the song playing, or stops repeating it. The Keyboard and Automatic presets set it to `[`; the Xbox and PlayStation presets leave it unassigned. |
 | `wheel_volume` | Settings | `1` | Use the volume buttons on the car wheel or a supported speaker screen. Custom and built-in stations have separate levels. Both levels save automatically and persist after restart. The optional anytime shortcuts are independent. |
 | `button_names` | Settings | `auto` | Controls labels in Settings, the radio wheel and supported speaker screens. Automatic follows the controller you pressed last and switches as soon as you use the other one; forcing a style does not change bindings. |
 | `pad_wheel_vol_up` | Settings | `Y` | Raises the current station's volume on the wheel or a supported speaker screen. |
@@ -166,6 +168,7 @@ If the game is set to open the radio wheel with a single **press** of D-pad Left
 | `pad_wheel_hold_next_source` | Settings | Unassigned | Hold on the wheel or speaker screen for the next source. Can share a button with `pad_wheel_next_track`: a tap then skips the song on release. |
 | `pad_wheel_hold_prev_source` | Settings | Unassigned | Hold on the wheel or speaker screen for the previous source. Can share a button with `pad_wheel_prev_track`. |
 | `pause_hold_seconds` | Settings | `2` | How long to hold `pad_wheel_pause`, 0-10 seconds. 0 acts on press. |
+| `repeat_hold_seconds` | Settings | `2` | How long to hold `pad_wheel_hold_repeat`, 0-10 seconds. 0 acts on press. Separate from play / pause, so each can have its own time. |
 | `source_hold_seconds` | Settings | `4` | How long to hold the source hold buttons, 0-10 seconds. 0 acts on press, and a song tap on the same button never fires. |
 | `pad_wheel_source` | Settings | `X` | Switches Custom's source from the wheel or a supported speaker. |
 | `pad_next_source` | Advanced | Unassigned | Cycles forward through Custom's available music sources. |
@@ -178,6 +181,8 @@ If the game is set to open the radio wheel with a single **press** of D-pad Left
 **Local Files** under **Sources → Library** lists the supported audio in the music folder and its subfolders. Use **Open Music Folder** to manage it in Explorer, or **Refresh list** after external edits. If the selected file is replaced before you confirm, nothing is moved. Deleted songs keep their original folder inside a separate recovery entry: to restore `removed-music\{entry}\Album\intro.wav`, move the file back to `music\Album\intro.wav`. If that name is already in use, keep both files rather than overwriting one.
 
 **Plex** is configured in `plex.txt` next to `radio.ini`. It stores the server, access token, playlists/library selection and cache limit. Edit it outside the game and restart to reconnect. The game menu does not display the access token.
+
+**Subsonic** servers (Navidrome, Gonic and others) are configured in `subsonic.ini` next to `radio.ini`. It stores the server, username, password, the choice of library, shuffle and playlist sources, a bitrate limit and the cache limit. Edit it outside the game and restart to reconnect. The game menu does not display the login. See [Subsonic](README.md#subsonic-navidrome-gonic-and-others) for each key.
 
 | Key | Where | Default | What it does |
 | --- | --- | --- | --- |

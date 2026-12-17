@@ -159,9 +159,9 @@ bool http_get(const std::wstring& url, std::string& body, unsigned long& status)
     uc.lpszExtraInfo = extra; uc.dwExtraInfoLength = (DWORD)std::size(extra);
     if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) return false;
     const std::wstring target = std::wstring(path) + extra;
-    HINTERNET ses = WinHttpOpen(L"GTA6CustomRadio-Lyrics/1.9.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr,
+    HINTERNET ses = WinHttpOpen(L"GTA6CustomRadio-Lyrics/1.9.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr,
                                 nullptr, 0);
-    if (!ses) ses = WinHttpOpen(L"GTA6CustomRadio-Lyrics/1.9.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
+    if (!ses) ses = WinHttpOpen(L"GTA6CustomRadio-Lyrics/1.9.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
     if (!ses) return false;
     WinHttpSetTimeouts(ses, 5000, 8000, 15000, 30000);
     HINTERNET con = WinHttpConnect(ses, host, uc.nPort, 0);
@@ -171,7 +171,7 @@ bool http_get(const std::wstring& url, std::string& body, unsigned long& status)
     bool ok = false;
     if (req) {
         const wchar_t* hdr = L"Accept: application/json\r\n"
-                             L"User-Agent: GTA6CustomRadio/1.9.0 (lyrics; https://github.com/kunaiss/GTA-6-Custom-Radio-Station)\r\n";
+                             L"User-Agent: GTA6CustomRadio/1.9.1 (lyrics; https://github.com/kunaiss/GTA-6-Custom-Radio-Station)\r\n";
         if (WinHttpSendRequest(req, hdr, (DWORD)-1L, nullptr, 0, 0, 0) && WinHttpReceiveResponse(req, nullptr)) {
             DWORD sz = sizeof status;
             WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &sz,

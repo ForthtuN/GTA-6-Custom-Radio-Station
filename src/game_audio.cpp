@@ -88,6 +88,8 @@ uint32_t index_find(const std::vector<std::pair<uint64_t, uint32_t>>& index, uin
 }
 uint32_t index_find(uint64_t key) { return index_find(g_index, key); }
 
+uint32_t g_show_item = 0; // protected by g_st_mu
+
 bool load_index(const std::wstring& path, std::vector<std::pair<uint64_t, uint32_t>>& g_index)
 {
     FILE* f = _wfopen(path.c_str(), L"rb");
@@ -359,7 +361,8 @@ void analyse(Stream& s, uint64_t skey, const uint8_t* c, uint32_t frames, uint32
                 // Custom's songs come only from Back Country: another station's song of about the same length
                 // (EOO, 204.32 s, against PICKUP_MAN, 204.38 s) is not Custom's, however close the lengths are.
                 bool custom;
-                const int m = kCatalog[item - 1].station == kCustomSource ? is_custom_song(kCatalog[item - 1].seconds) : 0;
+                const bool own = kCatalog[item - 1].station == kCustomSource || (g_show_item && item == g_show_item);
+                const int m = own ? is_custom_song(kCatalog[item - 1].seconds) : 0;
                 if (s.custom && s.item == item) custom = true;
                 else if (m == 2) {
                     // Back Country plays the same song right now: it can only be Custom's with Custom tuned.
@@ -746,6 +749,20 @@ bool game_audio_installed() { return g_slot != nullptr; }
 
 size_t game_audio_station_count() { return kStations; }
 uint32_t game_audio_station_hash(size_t i) { return i < kStations ? kStationHashes[i] : 0; }
+
+void game_audio_set_long_show(uint32_t station_hash)
+{
+    uint32_t item = 0;
+    for (size_t st = 0; st < kStations && station_hash; ++st) {
+        if (kStationHashes[st] != station_hash) continue;
+        for (size_t i = 0; i < kItems; ++i)
+            if (kCatalog[i].station == st && (!item || kCatalog[i].seconds > kCatalog[item - 1].seconds))
+                item = (uint32_t)i + 1;
+    }
+    std::lock_guard<std::mutex> lk(g_st_mu);
+    g_show_item = item;
+    if (g_log && item) g_log("game-sound: long show: Custom's hidden track is a %.0f-minute show", kCatalog[item - 1].seconds / 60.0);
+}
 
 void game_audio_set_lengths(float custom, const float* stations, size_t n)
 {

@@ -1,8 +1,8 @@
 GTA VI CUSTOM RADIO — FORTUN ENHANCED
 =================
 
-Play your own station in GTA VI. Use local music, YouTube playlists, Plex or
-Spotify in a car or at a speaker.
+Play your own station in GTA VI. Use local music, YouTube playlists, Plex,
+Subsonic servers (Navidrome, Gonic) or Spotify in a car or at a speaker.
 
 Rename your station and change controls in the pause menu. Use your own logo.
 Custom doesn't add in-game DJ breaks or commercials.
@@ -153,6 +153,43 @@ Custom downloads songs from your server as you play and fetches the next one
 ahead. Plex has a separate cache in cache\plex. Set its size in plex.txt with
 cache_mb (default 2048 MiB).
 
+Subsonic (Navidrome, Gonic and others)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Start the game once, then open subsonic.ini in your radio folder. Fill in server=
+with the address and port you open in a browser, for example
+http://192.168.1.20:4533, and your username= and password=. Then restart the game.
+
+Choose what to add to Custom:
+
+- library=1 adds Subsonic Library, all the music on the server.
+- shuffle=1 adds Subsonic Shuffle, 500 random songs chosen by the server each
+  time the game starts.
+- playlist=* adds every playlist as its own source. To choose some, use one
+  playlist=Name line for each. Leave it empty for none.
+- max_bitrate= has the server convert songs above this many kbit/s to MP3 (32 to
+  320). 0 (the default) plays them as they are.
+- cache_mb= limits the song cache in cache\subsonic (default 2048 MiB).
+
+The mod remembers the lists in cache\subsonic-lists.json, so Custom has them at
+once at the next start, also when the server is away. The file holds song names
+and ids, never your login.
+
+The mod sends a token made from your password and a new random value with each
+request, never the password itself, and doesn't write your login to radio.log.
+The password is readable in subsonic.ini: keep that file private and use a
+separate server account if you can. Outside your home network, use an https://
+address. Windows must trust the server's certificate.
+
+If it doesn't play, search radio.log for "subsonic:". If the server is off, the
+mod tries again every 30 seconds. After a wrong username or password it stops
+until you restart, so your account doesn't get locked. LDAP accounts often can't
+use tokens.
+
+Formats the mod can't play, such as Opus, are converted to MP3 by the server,
+which needs FFmpeg for that. Gonic only converts for apps you've set up: in its
+web page, add an MP3 transcoding profile for the client GTA6CustomRadio.
+
 LYRICS
 ------
 
@@ -208,9 +245,9 @@ DualSense, DualSense Edge and DualShock 4 work directly without DSX or DS4Window
 If your controller appears as an Xbox device, choose PlayStation under Appearance
 > Controller icons. This only changes the prompts.
 
-Previous song: For local, YouTube and Plex tracks, this restarts the current song
-once you're more than three seconds in. Press again near the beginning to go back
-a song. Spotify handles Previous itself.
+Previous song: For local, YouTube, Plex and Subsonic tracks, this restarts the
+current song once you're more than three seconds in. Press again near the
+beginning to go back a song. Spotify handles Previous itself.
 
 Seeking: With Custom playing, release the accelerator or brake before using the
 triggers. A light press or a keyboard step moves one second. A full press moves
@@ -279,8 +316,9 @@ Match the other stations' volume
   separately.
 
 Play songs in order
-  Turn off Playback > Shuffle for local, YouTube and Plex tracks. Spotify follows
-  if supported. The shuffle shortcut only changes the current session.
+  Turn off Playback > Shuffle for local, YouTube, Plex and Subsonic tracks.
+  Spotify follows if supported. The shuffle shortcut only changes the current
+  session.
 
 Repeat a song
   Hold R3 on the radio wheel for 2 seconds while the song plays (X on Xbox,
@@ -332,6 +370,11 @@ radio.ini and restart to use your own. To restore the artwork, move your image
 out, keep custom_logo=logo.png and station_icon=-1, then restart. Leave
 custom_logo= empty to use the game's icon instead.
 
+Add logo-off.png beside logo.png (the logo's name with -off) and the wheel shows
+it while Custom isn't the station that plays: with the radio off or on another
+station. Use a square picture without transparent corners. Needs VISE 0.4 or
+later.
+
 Fonts and button icons
 ~~~~~~~~~~~~~~~~~~~~~~
 
@@ -375,13 +418,24 @@ VISE loads the mod. On standalone runners, the second prompt lets you choose:
 0 - Cancel
   Stops before changing files.
 
+After 1, setup asks whether to also install Kerosene, the mod menu. The answer
+is no unless you type y. Say yes to use Kerosene and Custom Radio together:
+VISE installs Kerosene and runs it itself, so you start the game the usual way
+and both load. Kerosene opens with F4 and VISE Menu with Insert.
+
+Already installed Kerosene with its own installer? It replaces VISE's loader
+(xinput1_4.dll) with ViceHook's, so VISE and Custom Radio stop loading. Run
+this installer again: it notices, offers to put VISE's loader back (Kerosene's
+installer keeps it in Kerosene-backup), and can install Kerosene through VISE
+instead.
+
 Enter chooses 2 if the installer finds any signs of VISE, even an incomplete
 installation. Otherwise it chooses 1. If you see No complete VISE install
 detected, choose 1 to install VISE unless your runner provides its own compatible
 loader.
 
-Custom Radio is built for the newest VISE (0.6.2) and has been tested with VISE
-0.4.0, 0.5.0, 0.5.2 and 0.6.2. If one of these is already working, choose 2 to
+Custom Radio is built for the newest VISE (0.7.1) and has been tested with VISE
+0.4.0, 0.5.0, 0.5.2, 0.6.2 and 0.7.1. If one of these is already working, choose 2 to
 update just the radio. Other versions may work. If setup
 reports an incompatible interface, the radio won't load with that version.
 
@@ -393,6 +447,9 @@ components without prompting. The second leaves VISE alone.
 
   Install-GTA6-Custom-Radio.cmd /install "C:\Games\Larp"
   Install-GTA6-Custom-Radio.cmd /install "C:\Games\Larp" /skipvise
+  Install-GTA6-Custom-Radio.cmd /install "C:\Games\Larp" /kerosene
+
+The third also installs Kerosene through VISE.
 
 Runner compatibility
 ~~~~~~~~~~~~~~~~~~~~
@@ -422,16 +479,17 @@ Frontier:
 Larp usually keeps its executable in bin. If vodka.exe is in the main folder, look
 for plugins right there.
 
-Back up music, removed-music, radio.ini, youtube.txt, plex.txt, logo.png and any
-custom theme files before moving installations.
+Back up music, removed-music, radio.ini, youtube.txt, plex.txt, subsonic.ini,
+logo.png and any custom theme files before moving installations.
 
 Free up space or reset saved playback
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Close the game first.
 
-- cache holds downloaded YouTube songs and the separate cache\plex folder. Clear
-  only the cache you want to rebuild. The mod will download those songs again.
+- cache holds downloaded YouTube songs, the separate cache\plex and
+  cache\subsonic folders and the remembered Subsonic lists. Clear only the cache
+  you want to rebuild. The mod will download those songs again.
 - tools contains YouTube helpers. Missing tools download again if
   youtube_auto_download=1.
 - loudness.txt stores measurements. Deleting it makes the mod measure songs again.
@@ -462,7 +520,7 @@ FAQ
 ---
 
 Can I add music while playing? Yes. Add files to music or links under Sources >
-YouTube Links. Plex configuration changes need a restart.
+YouTube Links. Plex and Subsonic configuration changes need a restart.
 
 Can I use Spotify Free? Yes. The mod doesn't require Premium. Ads and Spotify's
 playback rules still apply.
@@ -562,7 +620,7 @@ executable.
 Report a problem with your runner, VISE and radio versions, the source, steps and
 symptoms. For cuts or crackling, include the track and approximate time. For
 missing or overlapping UI, include a screenshot and HUD size. Remove private
-details. Never post tokens or plex.txt.
+details. Never post tokens, plex.txt or subsonic.ini.
 
 KNOWN LIMITATIONS
 -----------------

@@ -1,0 +1,16 @@
+name: Feature request
+description: An idea for GTA6 Custom Radio
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: What it should do, and how you'd use it in game.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Anything else?
+      description: Examples, screenshots, or other mods that do something similar.

@@ -71,6 +71,8 @@ void meter(const OverlayState& s,bool vertical,float x,float y,float w,float h,f
 }
 struct Card {
     float x=0,y=0,w=0,h=0;
+    const CoverImage* art=nullptr;   // the cover picture, drawn fitted in the square art_x..art_h (null = none)
+    float art_x=0,art_y=0,art_w=0,art_h=0;
     std::vector<Label> labels;
     std::vector<Glyph> glyphs;
     std::vector<Box> boxes;
@@ -78,10 +80,10 @@ struct Card {
         auto& l=labels.emplace_back(t);
         l.x=left;l.y=center-t.height*.5f;
     }
-    void panel(const Label& caption,float pad,float line){
+    void panel(const Label& caption,float pad,float line,float left=0){
         boxes.push_back({0,0,w,h,.09f,.085f,.145f,.86f,0});
-        label(caption,pad,pad*.78f+caption.height*.5f);
-        boxes.push_back({pad,pad*1.18f+caption.height,w-2*pad,line,1.f,.53f,.71f,.98f,0});
+        label(caption,left+pad,pad*.78f+caption.height*.5f);
+        boxes.push_back({left+pad,pad*1.18f+caption.height,w-2*pad-left,line,1.f,.53f,.71f,.98f,0});
     }
 };
 struct Cards { Card controls,track; };
@@ -459,14 +461,19 @@ Cards layout(const OverlayState& s,float sw,float sh,bool controls,bool playing,
         auto& n=out.track;
         const float nx=std::isfinite(s.np_x)?s.np_x:.0165f;
         const float ny=std::isfinite(s.np_y)?s.np_y:.695f;
+        // Cover art: a square as tall as the text block, left of the heading and the song's text.
+        const bool cover=s.np_cover && s.np_cover->w>0 && s.np_cover->h>0;
+        const float side=cover?std::floor(std::max(0.f,measure(heading,"NOW PLAYING").h+pad*1.65f+measure(title,"Ag").h+
+            (s.np_artist.empty()?0.f:measure(body,"Ag").h+.13f*em)+pad*.8f-2*pad)):0.f;
+        const float shift=side>0.f?side+pad*.8f:0.f;
         // Preserve the full-size card. Only shorten unusually long labels
         // that would extend into the active wheel's centre column.
-        const float limit=c.h && nx<.30f ? std::max(em,sw*(.333f-std::max(nx,0.f))-2*pad) : sw*.36f;
+        const float limit=std::max(em,(c.h && nx<.30f ? std::max(em,sw*(.333f-std::max(nx,0.f))-2*pad) : sw*.36f)-shift);
         auto head=fit(heading,"NOW PLAYING",limit);
         auto song=fit(title,caption(s.np_title),limit);
         auto artist=fit(body,caption(s.np_artist),limit,.83f);
         const float top=head.height+pad*1.65f;
-        n.w=std::ceil(std::max({sw*.19f,2*pad+std::max({head.width,song.width,artist.width})}));
+        n.w=std::ceil(std::max({sw*.19f,2*pad+shift+std::max({head.width,song.width,artist.width})}));
         n.h=std::ceil(top+song.height+(artist.text.empty()?0:artist.height+.13f*em)+pad*.8f);
         n.x=std::clamp(sw*nx,0.f,std::max(0.f,sw-n.w));
         const float preferred=std::clamp(sh*ny-n.h,0.f,std::max(0.f,sh-n.h));
@@ -482,9 +489,10 @@ Cards layout(const OverlayState& s,float sw,float sh,bool controls,bool playing,
                                             obstacles.nameplate.x+obstacles.nameplate.w}));
             n.y=std::max(sh*.48f,std::min(preferred,sh-n.h));
         }
-        n.panel(head,pad,line);
-        n.label(song,pad,top+song.height*.5f);
-        if(!artist.text.empty())n.label(artist,pad,top+song.height+.13f*em+artist.height*.5f);
+        if(side>0.f){n.art=s.np_cover.get();n.art_x=pad;n.art_y=(n.h-side)*.5f;n.art_w=side;n.art_h=side;}
+        n.panel(head,pad,line,shift);
+        n.label(song,pad+shift,top+song.height*.5f);
+        if(!artist.text.empty())n.label(artist,pad+shift,top+song.height+.13f*em+artist.height*.5f);
     }
     return out;
 }

@@ -31,6 +31,8 @@ size_t game_audio_station_count();
 uint32_t game_audio_station_hash(size_t i);
 // Song lengths in seconds (0 = none), from AUDIO::_GET_CURRENT_TRACK_DURATION, every game tick.
 void game_audio_set_lengths(float custom, const float* stations, size_t n);
+// Long show: the station whose show is Custom's hidden track (0 = none), recognized by the existing packet classifier.
+void game_audio_set_long_show(uint32_t station_hash);
 
 // Set the telemetry/reset boundary when a new song starts. The limiter state never leaks across tracks.
 void game_feed_set_track(const char* title);

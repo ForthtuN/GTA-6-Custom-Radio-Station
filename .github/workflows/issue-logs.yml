@@ -1,0 +1,64 @@
+name: issue-logs
+
+# Copies log files attached to issues and comments (github.com/user-attachments/...) to the issue-logs
+# branch, as issue-<number>/<file>, so they can be read with git like the rest of the repo.
+# New issues, comments and edits are copied on their own. Run it by hand (Actions -> issue-logs ->
+# Run workflow) to copy the logs already on issues.
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created, edited]
+  workflow_dispatch:
+    inputs:
+      state:
+        description: Which issues to go through
+        type: choice
+        options: [open, all]
+        default: open
+
+permissions:
+  contents: write
+  issues: read
+
+# One run at a time, so two runs never push to the branch together.
+concurrency:
+  group: issue-logs
+  cancel-in-progress: false
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Open the issue-logs branch
+        run: |
+          if git ls-remote --exit-code --heads origin issue-logs >/dev/null; then
+            git fetch -q origin issue-logs:issue-logs
+            git worktree add -q logs issue-logs
+          else
+            git worktree add -q --detach logs
+            cd logs
+            git checkout -q --orphan issue-logs
+            git rm -rfq .
+            printf '%s\n' '# Issue logs' '' \
+              'Log files attached to issues, copied here by the issue-logs workflow.' \
+              'Each issue has a folder (issue-<number>), with index.txt saying who posted each file and where.' > README.md
+          fi
+
+      - name: Copy attached logs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCAN_STATE: ${{ inputs.state }}
+        run: python3 -I .github/scripts/issue_logs.py logs
+
+      - name: Save
+        working-directory: logs
+        run: |
+          git add -A
+          if git diff --cached --quiet; then echo "No new logs."; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "Logs from issues ($GITHUB_EVENT_NAME)"
+          git push -q origin issue-logs
