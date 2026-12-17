@@ -3533,7 +3533,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     write_text_if_missing(dir + L"\\radio.ini", kDefaultIni);
     add_missing_ini_keys(dir + L"\\radio.ini");
     start_logging(dir);
-    logf("custom-radio: session started (FortuN Enhanced, base 1.9.0)");
+    logf("custom-radio: session started (FortuN Enhanced, base 1.9.1)");
 
     if (migrated) logf("custom-radio: moved your settings and music from plugins\\gta6-fm to plugins\\gta6-custom-radio");
     // The old plugin file must not run at the same time (both would hook the same game functions).

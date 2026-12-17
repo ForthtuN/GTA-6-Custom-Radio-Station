@@ -2,8 +2,8 @@ cmake_minimum_required(VERSION 3.24)
 project(Gta6CustomRadio LANGUAGES C CXX RC)
 
 # Offline pipe reader regression; no VISE runtime, decoder executable or network needed.
-add_executable(gta6cr_pcm_tests EXCLUDE_FROM_ALL tests/pcm_process_test.cpp src/youtube.cpp src/plex.cpp)
-target_link_libraries(gta6cr_pcm_tests PRIVATE winhttp)
+add_executable(gta6cr_pcm_tests EXCLUDE_FROM_ALL tests/pcm_process_test.cpp src/youtube.cpp src/plex.cpp src/server_music.cpp src/subsonic.cpp)
+target_link_libraries(gta6cr_pcm_tests PRIVATE winhttp bcrypt ws2_32)
 target_compile_features(gta6cr_pcm_tests PRIVATE cxx_std_20)
 target_compile_definitions(gta6cr_pcm_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 set_target_properties(gta6cr_pcm_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
