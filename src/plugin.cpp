@@ -2271,11 +2271,11 @@ void pause_menu_frame()
     std::unique_lock<std::recursive_mutex> lk(g_pause_menu_mu, std::try_to_lock);
     if (!lk.owns_lock() || !g_pause_frame_enabled.load()) return;
     const auto latest = g_last_tick_ms.load();
-    if (!latest || GetTickCount64() - latest < 150 || !fm::pause_hud_visible()) return;
+    if (!latest || GetTickCount64() - latest < 150 || (!fm::pause_hud_visible() && !fm::pause_row::active())) return;
     static bool said = false;
     if (!said) {
         said = true;
-        logf("native radio: no script ticks while paused (VISE 0.6); the settings page runs from the overlay's frames");
+        logf("native radio: no script ticks while paused; the settings page runs from the active HUD or window renderer");
     }
     // The controller is read on the script tick too: without this its last state (often the button that
     // paused the game) stays held, and the name editor waits for it to be let go forever.
@@ -3384,7 +3384,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     write_text_if_missing(dir + L"\\radio.ini", kDefaultIni);
     add_missing_ini_keys(dir + L"\\radio.ini");
     start_logging(dir);
-    logf("custom-radio: session started (FortuN Enhanced, base 1.7.3)");
+    logf("custom-radio: session started (FortuN Enhanced, base 1.9.0)");
 
     if (migrated) logf("custom-radio: moved your settings and music from plugins\\gta6-fm to plugins\\gta6-custom-radio");
     // The old plugin file must not run at the same time (both would hook the same game functions).

@@ -17,7 +17,6 @@
 #include <memory>
 #include <mutex>
 #include <set>
-#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -503,10 +502,7 @@ bool valid_track_title(const std::string& title)
            trimmed != "[Unavailable video]";
 }
 
-bool valid_remote_id(const std::string& id)
-{
-    return valid_video_id(id) || (soundcloud_track(id) && id.size() <= 24);
-}
+bool valid_remote_id(const std::string& id) { return valid_video_id(id) || (soundcloud_track(id) && id.size() <= 24); }
 
 std::vector<YtTrack> list(const std::string& url, std::string* name = nullptr, bool full = false)
 {
@@ -524,8 +520,12 @@ std::vector<YtTrack> list(const std::string& url, std::string* name = nullptr, b
         if (e.kind != Json::Obj) return;
         YtTrack t = track_from(e);
         if (!valid_remote_id(t.id)) return;
-        if (soundcloud_track(t.id) && t.title.empty()) untitled = true;
-        if (valid_track_title(t.title)) out.push_back(std::move(t));
+        if (soundcloud_track(t.id)) {
+            untitled = untitled || t.title.empty();
+            if (t.title.empty() || valid_track_title(t.title)) out.push_back(std::move(t));
+        } else if (valid_video_id(t.id) && valid_track_title(e.s("title")) && valid_track_title(t.title)) {
+            out.push_back(std::move(t));
+        }
     };
     if (const Json* entries = root.get("entries"); entries && entries->kind == Json::Arr) {
         for (const Json& e : entries->arr) {
@@ -555,7 +555,7 @@ std::string cache_file_id(const WIN32_FIND_DATAW& fd)
     const auto n = narrow(fd.cFileName);
     const auto dot = n.find('.');
     if (dot == std::string::npos || !valid_remote_id(n.substr(0, dot))) return {};
-    auto ext = n.substr(dot+1);
+    auto ext = n.substr(dot + 1);
     for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     if (ext != "webm" && ext != "m4a" && ext != "mp4" && ext != "opus" &&
         ext != "ogg" && ext != "mp3" && ext != "aac") return {};
@@ -813,10 +813,10 @@ void cacher()
 // The video id of a link to one video (watch?v=..., youtu.be/..., /shorts/...); empty for a playlist.
 std::string single_video_id(const std::string& url)
 {
-    constexpr std::string_view sc_prefix = "https://api.soundcloud.com/tracks/";
-    if (url.starts_with(sc_prefix)) {
-        const std::string id = "sc-" + url.substr(sc_prefix.size());
-        return soundcloud_track(id) && valid_remote_id(id) ? id : std::string{};
+    constexpr const char* sc = "https://api.soundcloud.com/tracks/";
+    if (url.rfind(sc, 0) == 0) {
+        const std::string id = "sc-" + url.substr(strlen(sc));
+        return soundcloud_track(id) && valid_remote_id(id) ? id : std::string();
     }
     if (url.find("list=") != std::string::npos) return {};
     size_t at = std::string::npos;

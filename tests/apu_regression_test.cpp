@@ -432,6 +432,13 @@ bool handoff_preserves_position() {
     CHECK(cursor == 104 && g_hand_cursor == cursor);
     g_written += kLead;
     CHECK(game_feed_hand_depth() == static_cast<long long>(g_written - cursor));
+    // Concurrent readers keep their normal lead; only a genuine gap transfers the cursor.
+    g_hand_ms = GetTickCount64();
+    Stream simultaneous{};
+    fill(simultaneous, out.data(), 4, 2);
+    CHECK(simultaneous.cursor == g_written - kLead + 4);
+    g_hand_cursor = cursor;
+    g_hand_ms = GetTickCount64() - 100;
     fill(next, out.data(), 4, 2);
     CHECK(next.cursor == cursor + 4);
     game_feed_flush();

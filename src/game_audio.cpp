@@ -280,24 +280,17 @@ void fill(Stream& s, float* out, uint32_t frames, uint32_t ch)
         const uint64_t lead = g_live.load() ? kLeadLive : kLead;
         const uint64_t refill_lead = (std::max)(lead, s.recovery_lead);
         if (!s.cursor_set || s.cursor > w) {
+            // Carry only into a new stream after a genuine gap, not simultaneous readers.
             const unsigned long long now = GetTickCount64();
             const unsigned long long gap = g_hand_ms ? now - g_hand_ms : ~0ull;
-            const bool carry = !g_live.load() && gap < kHandKeepMs && g_hand_cursor >= g_flush_at && g_hand_cursor <= w && w - g_hand_cursor <= kTooOld;
+            const bool carry = g_custom_playing.load() && !g_live.load() && gap >= 60 && gap < kHandKeepMs &&
+                               g_hand_cursor >= g_flush_at && g_hand_cursor <= w && w - g_hand_cursor <= kTooOld;
             s.cursor = carry ? g_hand_cursor : (w > lead ? w - lead : 0);
             s.cursor_set = true;
             s.refill = false;
-            // A new stream takes over from one that stopped (not a second radio playing alongside).
-            if (g_log && g_custom_playing.load() && gap >= 60 && gap != ~0ull) {
-                static int s_notes = 200;
-                if (s_notes-- > 0)
-                    g_log(carry ? "game-sound: the game switched Custom's song after a %llu ms gap; your music carries on"
-                                : "game-sound: the game switched Custom's song after a %llu ms gap; your music had moved on",
-                          gap);
-            }
+            if (carry && g_log) g_log("game-sound: the game switched Custom's song after a %llu ms gap; your music carries on", gap);
         } else if (w - s.cursor > kTooOld) {
-            // A recovery target may equal kTooOld. Do not jump to normal lead
-            // when a producer batch crosses that target. Retain the requested
-            // cushion, without allowing excess latency or overwritten PCM.
+            // Retain adaptive cushion on an existing stream; a handoff must not defeat recovery.
             s.cursor = w - refill_lead;
         }
         if (s.cursor < g_flush_at) s.cursor = g_flush_at;   // skipped: the old audio is not played out
@@ -311,7 +304,7 @@ void fill(Stream& s, float* out, uint32_t frames, uint32_t ch)
             if (ch == 2) { tmp[i * 2] = g_ring[k]; tmp[i * 2 + 1] = g_ring[k + 1]; }
             else tmp[i] = 0.5f * (g_ring[k] + g_ring[k + 1]);
         }
-        if (i > 0 && !g_live.load()) { g_hand_cursor = s.cursor; g_hand_ms = GetTickCount64(); }
+        if (i > 0 && !g_live.load() && g_custom_playing.load()) { g_hand_cursor = s.cursor; g_hand_ms = GetTickCount64(); }
         // The music ran out while Custom plays (the player fell behind): note gaps you'd hear.
         const bool intentional_gap = s.awaiting_flush_pcm && GetTickCount64() < g_quiet_until.load();
         if (i || !intentional_gap) s.awaiting_flush_pcm = false;
@@ -862,7 +855,8 @@ void game_feed_flush()
     std::lock_guard<std::mutex> producer(g_producer_mu);
     std::lock_guard<std::mutex> lk(g_ring_mu);
     g_flush_at = g_written;
-    g_hand_cursor = g_flush_at; g_hand_ms = 0;
+    g_hand_cursor = g_flush_at;
+    g_hand_ms = 0;
     for (auto& kv : g_streams) {
         auto& s = kv.second;
         const bool had_cursor = s.cursor_set;
@@ -902,7 +896,7 @@ long long game_feed_needed()
 long long game_feed_hand_depth()
 {
     std::lock_guard<std::mutex> rl(g_ring_mu);
-    if (g_live.load() || !g_hand_ms || GetTickCount64() - g_hand_ms >= kHandKeepMs || g_hand_cursor > g_written || g_written - g_hand_cursor > kTooOld) return -1;
+    if (!g_custom_playing.load() || g_live.load() || !g_hand_ms || GetTickCount64() - g_hand_ms >= kHandKeepMs || g_hand_cursor > g_written || g_written - g_hand_cursor > kTooOld) return -1;
     const uint64_t from = g_hand_cursor < g_flush_at ? g_flush_at : g_hand_cursor;
     return g_written > from ? (long long)(g_written - from) : 0;
 }
